@@ -350,11 +350,6 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Instal
             .map_err(|error| InstallError::at(Path::new(CLAUDE_RULE), error))?;
     let mut plan = Vec::new();
     for target in &TARGETS {
-        if claude_uses_alternate && target.name == CLAUDE_RULE {
-            check_worktree_spelling(root, target)
-                .map_err(|error| InstallError::at(Path::new(target.name), error))?;
-            continue;
-        }
         let path = root.join(target.name);
         let is_alternate = claude_uses_alternate && target.name == CLAUDE_STARTUP_RULE;
         if is_alternate
@@ -368,7 +363,9 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Instal
                 ),
             ));
         }
-        let change_operation = if target.name == CLAUDE_STARTUP_RULE && !is_alternate {
+        let obsolete_rule = (target.name == CLAUDE_RULE && claude_uses_alternate)
+            || (target.name == CLAUDE_STARTUP_RULE && !is_alternate);
+        let change_operation = if obsolete_rule {
             Operation::Uninstall
         } else {
             operation

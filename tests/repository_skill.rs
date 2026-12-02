@@ -484,6 +484,38 @@ fn installs_a_startup_rule_without_altering_existing_path_scoped_rules() {
 }
 
 #[test]
+fn moves_managed_claude_guidance_when_a_rule_becomes_path_scoped() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    repository_skill::install(&root).unwrap();
+    let old_rule = root.join(CLAUDE);
+    let installed = fs::read_to_string(&old_rule).unwrap();
+    let header = "---\npaths:\n  - '**/*.rs'\n---\n";
+    let own_rule = "Existing rule.\n";
+    fs::write(&old_rule, format!("{header}{installed}{own_rule}")).unwrap();
+    let expected = paths(&root, &[CLAUDE, CLAUDE_STARTUP]);
+    assert_eq!(repository_skill::check(&root).unwrap(), expected);
+    assert_eq!(repository_skill::install(&root).unwrap(), expected);
+    assert!(repository_skill::check(&root).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(&old_rule).unwrap(),
+        format!("{header}{own_rule}")
+    );
+    assert!(
+        fs::read_to_string(root.join(CLAUDE_STARTUP))
+            .unwrap()
+            .contains(END)
+    );
+
+    repository_skill::uninstall(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(old_rule).unwrap(),
+        format!("{header}{own_rule}")
+    );
+    assert!(!root.join(CLAUDE_STARTUP).exists());
+}
+
+#[test]
 fn adds_a_short_rule_without_truncating_existing_instructions() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
