@@ -533,6 +533,15 @@ fn adds_a_short_rule_without_truncating_existing_instructions() {
     assert!(updated.ends_with(&original));
     repository_skill::uninstall(&root).unwrap();
 
+    // The previous guidance fit alongside an LF file of this size.
+    let legacy_limit = "x".repeat(22_581) + "\n";
+    fs::write(root.join(AGENTS), &legacy_limit).unwrap();
+    repository_skill::install(&root).unwrap();
+    let updated = fs::read_to_string(root.join(AGENTS)).unwrap();
+    assert!(updated.len() <= 24_000);
+    assert!(updated.ends_with(&legacy_limit));
+    repository_skill::uninstall(&root).unwrap();
+
     let too_long = "x".repeat(24_000);
     fs::write(root.join(AGENTS), &too_long).unwrap();
     assert!(
