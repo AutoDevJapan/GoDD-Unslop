@@ -270,6 +270,13 @@ fn kanji_run_re() -> &'static regex::Regex {
 
 /// CommonMark provides source ranges. Code, links, quotations and headings are not edited.
 fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
+    prose_ranges_with_headings(text, false)
+}
+
+fn prose_ranges_with_headings(
+    text: &str,
+    include_headings: bool,
+) -> (Vec<Range<usize>>, usize, usize, usize) {
     let mut ranges = Vec::new();
     let prefix_bytes = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
@@ -287,7 +294,7 @@ fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
                 | Tag::MetadataBlock(_) => excluded += 1,
                 Tag::Heading { .. } => {
                     headings += 1;
-                    excluded += 1;
+                    excluded += usize::from(!include_headings);
                 }
                 Tag::List(_) => lists += 1,
                 Tag::Strong => strong += 1,
@@ -298,9 +305,11 @@ fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
                 | TagEnd::BlockQuote(_)
                 | TagEnd::Link
                 | TagEnd::Image
-                | TagEnd::MetadataBlock(_)
-                | TagEnd::Heading(_),
+                | TagEnd::MetadataBlock(_),
             ) => excluded = excluded.saturating_sub(1),
+            Event::End(TagEnd::Heading(_)) if !include_headings => {
+                excluded = excluded.saturating_sub(1)
+            }
             Event::Text(_) if excluded == 0 => {
                 ranges.push(range.start + prefix_bytes..range.end + prefix_bytes)
             }
@@ -601,7 +610,9 @@ pub fn dispatch(input: &Value) -> Result<Value, Error> {
         .and_then(Value::as_str)
         .ok_or(Error("action に操作名を文字列で指定してください。"))?;
     let fields: &[&str] = match action {
-        "rewrite" => &["action", "text", "profile", "preserve", "context"],
+        "rewrite" => &[
+            "action", "text", "profile", "preserve", "context", "question",
+        ],
         "analyze" => &["action", "text"],
         "compare" => &["action", "original", "rewrite"],
         "plan" => &["action", "text", "context"],

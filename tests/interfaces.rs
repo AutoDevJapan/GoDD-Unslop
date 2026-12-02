@@ -199,6 +199,10 @@ fn rewrite_runtime_warnings_reach_mcp_and_recipient_cli() {
         .unwrap()
         .put(&relationship)
         .unwrap();
+    let answer_draft = json!({
+        "text":"保存しました。\n\n## 補足\n\n- 一般的な注意です。",
+        "question":"保存は済みましたか？",
+    });
     let mut recipient = Command::new(env!("CARGO_BIN_EXE_godd-unslop"))
         .args(["rewrite-for", "synthetic-peer"])
         .env("GODD_UNSLOP_DB", &db)
@@ -213,7 +217,7 @@ fn rewrite_runtime_warnings_reach_mcp_and_recipient_cli() {
         .stdin
         .take()
         .unwrap()
-        .write_all("{\"text\":\"保存しました。\"}".as_bytes())
+        .write_all(answer_draft.to_string().as_bytes())
         .unwrap();
     let output = recipient.wait_with_output().unwrap();
     assert!(
@@ -264,7 +268,7 @@ fn rewrite_runtime_warnings_reach_mcp_and_recipient_cli() {
     );
     send(
         &mut input,
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unslop_rewrite","arguments":{"text":"保存しました。"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unslop_rewrite","arguments":answer_draft}}),
     );
     let response = receive(&mut output, 2);
     assert_ne!(response["result"]["isError"], true, "{response}");
@@ -627,12 +631,16 @@ fn mcp_handshake_and_every_tool_use_the_shipped_process() {
         &mut input,
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
     );
+    let response = receive(&mut output, 2);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 7);
+    let rewrite = tools
+        .iter()
+        .find(|tool| tool["name"] == "unslop_rewrite")
+        .unwrap();
     assert_eq!(
-        receive(&mut output, 2)["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .len(),
-        7
+        rewrite["inputSchema"]["properties"]["question"]["maxLength"],
+        4096
     );
     for (index, (name, arguments)) in [
         ("unslop_analyze", json!({"text":"既定です。"})),
