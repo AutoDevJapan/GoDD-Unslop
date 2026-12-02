@@ -1,6 +1,6 @@
 //! AI rewriting uses the operator's authenticated Codex CLI, never an API key.
 use crate::Error;
-use pulldown_cmark::{CodeBlockKind, Event, Tag};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -125,7 +125,7 @@ enum LiteralKind {
     Url,
 }
 
-fn protected_in_answer(text: &str) -> Vec<(LiteralKind, &str)> {
+fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>) {
     let (prose, _, _, _) = crate::prose_ranges_with_headings(text, true);
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let source = |range: Range<usize>| &text[range.start + prefix..range.end + prefix];
@@ -136,9 +136,12 @@ fn protected_in_answer(text: &str) -> Vec<(LiteralKind, &str)> {
         .map(|(_, definition)| (LiteralKind::Reference, source(definition.span.clone())))
         .collect();
     let mut html_quotes = Vec::new();
+    let mut code_text = Vec::new();
+    let mut in_code_block = false;
     for (event, mut range) in parser.into_offset_iter() {
         let kind = match event {
             Event::Start(Tag::CodeBlock(kind)) => {
+                in_code_block = true;
                 if kind == CodeBlockKind::Indented {
                     // CommonMark can report the start after the indentation.
                     range.start = source(0..range.start)
@@ -146,6 +149,14 @@ fn protected_in_answer(text: &str) -> Vec<(LiteralKind, &str)> {
                         .map_or(0, |newline| newline + 1);
                 }
                 LiteralKind::BlockCode
+            }
+            Event::Text(value) if in_code_block => {
+                code_text.push(value);
+                continue;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                continue;
             }
             Event::Start(Tag::BlockQuote(_)) => LiteralKind::BlockQuote,
             Event::Start(Tag::Link { .. }) => LiteralKind::Link,
@@ -182,7 +193,8 @@ fn protected_in_answer(text: &str) -> Vec<(LiteralKind, &str)> {
             .map(|m| (LiteralKind::Url, m.as_str())),
     );
     out.sort_unstable();
-    out
+    // Rendered code can change when the same source lines move into a list.
+    (out, code_text)
 }
 
 pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
@@ -355,6 +367,7 @@ pub fn needs_context(input: &Value) -> Option<Value> {
             .map(|text| {
                 if input.get("question").is_some() {
                     protected_in_answer(text)
+                        .0
                         .into_iter()
                         .map(|(_, source)| source.to_owned())
                         .collect()

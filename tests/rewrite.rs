@@ -56,6 +56,10 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
             "実行例です。\n\nfirst();\nsecond();",
         ),
         (
+            "実行例です。\n\n      first();\n      second();",
+            "- 実行例です。\n\n      first();\n      second();",
+        ),
+        (
             "条件と[資料][ref]を確認してください。\n\n[ref]: /handbook",
             "条件と[資料][ref]を確認してください。\n[ref]: /handbook",
         ),
