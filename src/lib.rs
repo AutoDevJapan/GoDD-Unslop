@@ -211,12 +211,17 @@ fn ascii_quote_mark(
             .as_bytes()
             .get(..3)
             .is_some_and(|prefix| matches!(prefix, [first, second, b's'] if first.is_ascii_digit() && second.is_ascii_digit())));
+    if delimiter == '\'' && previous_boundary && tail.starts_with("n' ") {
+        return None;
+    }
     let opening_score = if attached {
         Some(6)
     } else if measurement {
         None
     } else if leading_elision {
         Some(-4)
+    } else if after_possessive && tail.starts_with(['の', 'に', 'へ', 'を', 'が']) {
+        Some(-3)
     } else if previous_boundary || !next_boundary {
         Some(5)
     } else if after_word
@@ -232,8 +237,6 @@ fn ascii_quote_mark(
             .starts_with(char::is_alphanumeric)
     {
         Some(-1)
-    } else if after_possessive && next.is_some_and(|ch| !ch.is_ascii() && ch.is_alphabetic()) {
-        Some(-2)
     } else if after_word && next_boundary {
         // A possessive may end here. It can still start a quote when the
         // following mark closes it more naturally than any other opener.
