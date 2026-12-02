@@ -1,5 +1,5 @@
 //! AI rewriting uses the operator's authenticated Codex CLI, never an API key.
-use crate::Error;
+use crate::{Error, QuoteScope};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
@@ -184,10 +184,20 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
             }
             _ => continue,
         };
-        out.push((kind, source(range)));
+        let literal = source(range);
+        // The final line ending separates a block quote from the next block.
+        let literal = if kind == LiteralKind::BlockQuote {
+            literal
+                .strip_suffix("\r\n")
+                .or_else(|| literal.strip_suffix(['\r', '\n']))
+                .unwrap_or(literal)
+        } else {
+            literal
+        };
+        out.push((kind, literal));
     }
     out.extend(
-        crate::quote_ranges_in_prose(text, &prose, true, false, true)
+        crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs)
             .into_iter()
             .map(|range| (LiteralKind::Quote, &text[range])),
     );

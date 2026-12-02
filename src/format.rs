@@ -1,4 +1,4 @@
-use crate::{Error, editable_ranges, parser, prose_ranges, quote_ranges_in_prose};
+use crate::{Error, QuoteScope, editable_ranges, parser, prose_ranges, quote_ranges_in_prose};
 use pulldown_cmark::Event;
 use regex::{Captures, Regex};
 use std::{borrow::Cow, sync::LazyLock};
@@ -155,7 +155,7 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
         return Ok(Cow::Borrowed(text));
     }
     let (prose, _, _, _) = prose_ranges(text);
-    let mut protected = quote_ranges_in_prose(text, &prose, true, true, true);
+    let mut protected = quote_ranges_in_prose(text, &prose, true, QuoteScope::Document);
     protected.extend(LITERAL.find_iter(text).map(|item| item.range()));
     protected.extend(html_literals(text));
     if let Some(diff) = DIFF_BEGIN.find_iter(text).find(|diff| {

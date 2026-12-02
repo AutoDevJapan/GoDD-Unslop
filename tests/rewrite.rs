@@ -87,6 +87,47 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
 }
 
 #[test]
+fn reply_rewrite_preserves_plain_quotes_across_paragraphs() {
+    for (open, close) in [("「", "」"), ("“", "”"), ("\"", "\"")] {
+        let answer =
+            format!("結果は{open}処理を確認中です。\n\n次の連絡までお待ちください。{close}");
+        let draft = format!("{answer}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"処理結果を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        assert!(finish(&request, &answer.replace("確認中", "完了")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_can_end_at_an_unchanged_block_quote() {
+    for newline in ["\n", "\r\n"] {
+        let answer =
+            format!("明日の東京都は晴れ。{newline}{newline}> 予報は変更されることがあります。");
+        let draft =
+            format!("{answer}{newline}{newline}## 傘の目安{newline}{newline}- 一般的な説明。");
+        let request = json!({"text":draft,"question":"明日の東京都の天気を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        assert!(finish(&request, &answer.replace("晴れ。", "晴れです。")).is_ok());
+        assert!(finish(&request, &answer.replace("あります", "ありません")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_can_end_at_an_unchanged_indented_code_block() {
+    for newline in ["\n", "\r\n"] {
+        let answer =
+            format!("実行例です。{newline}{newline}    first();{newline}    second();{newline}");
+        let draft = format!("{answer}{newline}## 補足{newline}{newline}- 一般的な説明。");
+        let request = json!({"text":draft,"question":"実行例を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        assert!(finish(&request, answer.strip_suffix(newline).unwrap()).is_err());
+    }
+}
+
+#[test]
 fn reply_question_accepts_a_long_question_and_rejects_blank_or_invalid_input() {
     let question = "質問の条件を満たしてください。".repeat(30);
     assert!(prepare(&json!({"text":"回答","question":question})).is_ok());

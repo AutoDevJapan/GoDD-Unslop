@@ -95,7 +95,14 @@ fn quote_ranges_with_ascii(
     prose: &[Range<usize>],
     include_ascii: bool,
 ) -> Vec<Range<usize>> {
-    quote_ranges_in_prose(text, prose, include_ascii, false, false)
+    quote_ranges_in_prose(text, prose, include_ascii, QuoteScope::Paragraph)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteScope {
+    Paragraph,
+    ConsecutiveParagraphs,
+    Document,
 }
 
 static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -122,9 +129,9 @@ fn quote_ranges_in_prose(
     text: &str,
     prose: &[Range<usize>],
     include_ascii: bool,
-    across_paragraphs: bool,
-    use_typographic_quotes: bool,
+    scope: QuoteScope,
 ) -> Vec<Range<usize>> {
+    let use_typographic_quotes = scope != QuoteScope::Paragraph;
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut open = Vec::new();
     let mut open_counts = [0usize; 6];
@@ -138,8 +145,7 @@ fn quote_ranges_in_prose(
         let range = range.start + prefix..range.end + prefix;
         match event {
             Event::Start(
-                Tag::Paragraph
-                | Tag::Item
+                Tag::Item
                 | Tag::Heading { .. }
                 | Tag::CodeBlock(_)
                 | Tag::BlockQuote(_)
@@ -147,21 +153,30 @@ fn quote_ranges_in_prose(
                 | Tag::HtmlBlock,
             )
             | Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Item
+                TagEnd::Item
                 | TagEnd::Heading(_)
                 | TagEnd::CodeBlock
                 | TagEnd::BlockQuote(_)
                 | TagEnd::MetadataBlock(_)
                 | TagEnd::HtmlBlock,
-            ) if !across_paragraphs => {
+            ) if scope != QuoteScope::Document => {
+                open.clear();
+                open_counts.fill(0);
+            }
+            Event::Rule if scope == QuoteScope::ConsecutiveParagraphs => {
+                open.clear();
+                open_counts.fill(0);
+            }
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph)
+                if scope == QuoteScope::Paragraph =>
+            {
                 open.clear();
                 open_counts.fill(0);
             }
             // CommonMark does not treat every Unicode whitespace-only line
             // as a paragraph boundary; keep the same blank-line rule here.
             Event::SoftBreak | Event::HardBreak
-                if !across_paragraphs
+                if scope == QuoteScope::Paragraph
                     && text[range.end..]
                         .split(['\r', '\n'])
                         .next()
@@ -175,8 +190,7 @@ fn quote_ranges_in_prose(
                 if !prose.get(index).is_some_and(|p| p == &range) {
                     continue;
                 }
-                // Only prose delimiters form quotes. Inline code, links and
-                // headings may contain bracket examples without opening one.
+                // Only ranges selected as prose can open or close a quote.
                 let source = &text[range.clone()];
                 let entity = use_typographic_quotes
                     .then(|| ENTITY_QUOTE.find(source))
@@ -191,8 +205,7 @@ fn quote_ranges_in_prose(
                     let at = range.start + offset;
                     let c = quoted.unwrap_or(c);
                     let end = at + entity.map_or(c.len_utf8(), |item| item.len());
-                    if use_typographic_quotes
-                        && !across_paragraphs
+                    if scope == QuoteScope::ConsecutiveParagraphs
                         && c == '"'
                         && open_counts[2] == 0
                         && text[..at].chars().next_back().is_some_and(|previous| {
