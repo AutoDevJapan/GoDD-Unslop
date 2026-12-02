@@ -19,6 +19,7 @@ fn preserves_code_quotes_links_and_structured_data() {
         "インライン <code>確認を行いました。</code> の例です。",
         "インライン <code><samp>値</samp>確認を行いました。</code> の例です。",
         "答えは <q>確認を行いました。</q> でした。",
+        "答えは &ldquo;確認を行いました。&rdquo; でした。",
         "<q>例 <!-- </q> --> 確認を行いました。</q>",
         "`確認を行いました`",
         "[確認を行いました](https://example.org/)",
@@ -34,6 +35,7 @@ fn preserves_code_quotes_links_and_structured_data() {
         "id,note,text\n1,\"東京\n日本\",確認を行いました。",
         "- text: 確認を行いました。\n- text: 保存を行いました。",
         "---\n- text: 確認を行いました。\n...\n",
+        "\"本文\": 確認を行いました。\n件数: 1\n",
         "1,確認を行いました。",
         "<div>確認を行いました。</div>",
         "branch/アプリの2.4.1版/test",
@@ -41,6 +43,7 @@ fn preserves_code_quotes_links_and_structured_data() {
         "安全性の**確認を行いました**。",
         "製品の1.2.3版数です。",
         "請求額の計算と設定の確認を行いました。",
+        "請求額の計算と\n設定の確認を行いました。",
         "明日は **アプリの2.4.1版**2件を扱います。",
         "保存しました。",
     ] {
