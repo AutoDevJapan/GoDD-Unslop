@@ -22,7 +22,7 @@ const TARGETS: [Target; 4] = [
         limit: Some((
             24_000,
             Error(
-                "導入後の AGENTS.md が読み込み上限24,000バイトを超えます。既存の指示を整理してからやり直してください。",
+                "導入後の AGENTS.md がAntigravityの1ファイルあたりの上限24,000バイトを超えます。既存の指示を短くしてください。",
             ),
         )),
     },
@@ -172,25 +172,26 @@ fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, InstallError
 
     // Prepare every replacement before changing any instruction file.
     let mut staging = Staging::new(&root, &git);
+    let at_target =
+        |path: &Path, error| InstallError::at(path.strip_prefix(&root).unwrap_or(path), error);
     let result: Result<Vec<PathBuf>, InstallError> = (|| {
         let staged = plan
             .iter()
             .map(|change| {
                 staging
                     .write(change)
-                    .map_err(|error| InstallError::at(&change.path, error))
+                    .map_err(|error| at_target(&change.path, error))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut changed = Vec::with_capacity(plan.len());
         for (change, staged) in plan.into_iter().zip(staged) {
-            confirm_original(&root, &change)
-                .map_err(|error| InstallError::at(&change.path, error))?;
+            confirm_original(&root, &change).map_err(|error| at_target(&change.path, error))?;
             if let Some(index) = staged {
                 staging
                     .publish(index, &change)
-                    .map_err(|error| InstallError::at(&change.path, error))?;
+                    .map_err(|error| at_target(&change.path, error))?;
             } else {
-                fs::remove_file(&change.path).map_err(|_| InstallError::at(&change.path, WRITE))?;
+                fs::remove_file(&change.path).map_err(|_| at_target(&change.path, WRITE))?;
             }
             changed.push(change.path);
         }
@@ -653,7 +654,7 @@ fn managed_block(text: &str) -> Result<Option<Block>, Error> {
         {
             continue;
         }
-        let marker = line.trim_end_matches(['\r', '\n']);
+        let marker = line.trim_end_matches(['\r', '\n', ' ', '\t']);
         if let Some(fields) = marker.strip_prefix(START) {
             if opening.is_some() || block.is_some() {
                 return Err(MARKERS);

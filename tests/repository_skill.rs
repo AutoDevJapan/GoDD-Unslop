@@ -415,6 +415,8 @@ fn block_markers_remain_visible_after_a_user_html_block() {
     fs::write(root.join(AGENTS), format!("{prefix}{existing}")).unwrap();
     assert!(repository_skill::install(&root).unwrap().is_empty());
 
+    let edited = fs::read_to_string(root.join(AGENTS)).unwrap();
+    fs::write(root.join(AGENTS), edited.replace(END, &format!("{END}  "))).unwrap();
     repository_skill::uninstall(&root).unwrap();
     assert_eq!(
         fs::read_to_string(root.join(AGENTS)).unwrap(),
