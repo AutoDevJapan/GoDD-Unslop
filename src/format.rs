@@ -158,7 +158,12 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
     let mut protected = quote_ranges_in_prose(text, &prose, true, true);
     protected.extend(LITERAL.find_iter(text).map(|item| item.range()));
     protected.extend(html_literals(text));
-    if let Some(diff) = DIFF_BEGIN.find(text) {
+    if let Some(diff) = DIFF_BEGIN.find_iter(text).find(|diff| {
+        let index = prose.partition_point(|part| part.end <= diff.start());
+        prose
+            .get(index)
+            .is_some_and(|part| part.start <= diff.start())
+    }) {
         protected.push(diff.start()..text.len());
     }
     let mut rewritten = String::new();
