@@ -101,6 +101,11 @@ fn keeps_patch_bytes_in_a_prose_report() {
         format_prose(&source).unwrap(),
         format!("テストしました。\r\n\r\n{patch}")
     );
+    let source = format!("```diff\n{patch}```\n\nテストを行いました。");
+    assert_eq!(
+        format_prose(&source).unwrap(),
+        format!("```diff\n{patch}```\n\nテストしました。")
+    );
 }
 
 #[cfg(feature = "mcp")]
