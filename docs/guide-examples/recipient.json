@@ -2,7 +2,7 @@
   "id": "colleague-1",
   "label": "同僚（記入例）",
   "confirmed": true,
-  "source": "本人が確認した架空のサンプル",
+  "source": "本人が内容を確かめた架空の記入例",
   "context": {
     "recipient": {"relation": "peer", "closeness": "close"},
     "channel": "chat",
