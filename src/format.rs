@@ -24,8 +24,12 @@ static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| {
         .expect("constant protected HTML tag pattern")
 });
 static CONFIG_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[ \t]*(?:-[ \t]+)?[\p{L}_][\p{L}\p{N}_.-]*[ \t]*(?:=[ \t]*\S|:[ \t]+\S|:[ \t]*$)")
+    Regex::new(r#"^[ \t]*(?:-[ \t]+)?(?:[\p{L}_][\p{L}\p{N}_.-]*|"[^"]+"|'[^']+')[ \t]*(?:=[ \t]*\S|:[ \t]+\S|:[ \t]*$)"#)
         .expect("constant configuration pattern")
+});
+static ENTITY_QUOTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)&ldquo;.*?&rdquo;|&lsquo;.*?&rsquo;|&quot;.*?&quot;")
+        .expect("constant quote entities pattern")
 });
 
 fn delimited_records(text: &str, delimiter: char) -> bool {
@@ -145,6 +149,7 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
     let mut protected = quote_ranges_in_prose(text, &prose, true, true);
     protected.extend(LITERAL.find_iter(text).map(|item| item.range()));
     protected.extend(html_literals(text));
+    protected.extend(ENTITY_QUOTE.find_iter(text).map(|item| item.range()));
     let mut rewritten = String::new();
     let mut copied = 0;
     for range in editable_ranges(prose, &mut protected) {
@@ -157,12 +162,17 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
             } else {
                 "します"
             };
-            let prefix = text[..range.start + matched.start()]
+            let raw_prefix = text[..range.start + matched.start()]
                 .trim_end_matches(['*', '_', '~'])
                 .trim_end_matches([' ', '\t']);
+            let prefix = raw_prefix.trim_end();
             if action == "設定の確認" {
                 // Move the object marker only where this is a separate clause.
-                return if prefix.ends_with(['\n', '\r', '。', '！', '？']) || prefix.is_empty() {
+                return if prefix.ends_with(['。', '！', '？'])
+                    || prefix.is_empty()
+                    || raw_prefix.ends_with("\n\n")
+                    || raw_prefix.ends_with("\r\n\r\n")
+                {
                     format!("設定を確認{ending}")
                 } else {
                     matched.as_str().to_owned()
