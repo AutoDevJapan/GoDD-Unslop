@@ -24,6 +24,7 @@ const MAX_PENDING_MESSAGES: usize = 32;
 const DIGEST_BYTES: usize = 32;
 const MAX_RECEIPT_BYTES: usize = MAX_BATCHES as usize * DIGEST_BYTES;
 const STAGE_PREFIX: &str = ".display-stage-";
+const SINGLE_BATCH_RESERVATION: &[u8] = b"Single Claude display batch";
 const MAX_FRAME_OVERHEAD: usize = 1024;
 const MAX_PENDING_BYTES: usize =
     MAX_FORMAT_BYTES + (FRAME_HEADER_BYTES + MAX_FRAME_OVERHEAD) * MAX_BATCHES as usize;
@@ -53,7 +54,14 @@ pub fn run() -> Value {
     if batch.hook_event_name != "MessageDisplay" {
         return hook_output(DISPLAY_ERROR);
     }
-    let result = cache_path().and_then(|cache| process_batch(&cache, &batch));
+    let result = match cache_path() {
+        Ok(Some(cache)) => process_batch(&cache, &batch),
+        Ok(None) if batch.index == 0 && batch.final_batch && is_message_id(&batch.message_id) => {
+            format_single_batch(&batch)
+        }
+        Ok(None) => Err(io::Error::other("No private user cache directory")),
+        Err(error) => Err(error),
+    };
     match result {
         Ok(display) => hook_output(&display),
         Err(_) if !batch.final_batch => hook_output(""),
@@ -68,21 +76,23 @@ fn hook_output(display: &str) -> Value {
     }})
 }
 
-fn cache_path() -> io::Result<PathBuf> {
+fn cache_path() -> io::Result<Option<PathBuf>> {
+    let configured = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        configured("LOCALAPPDATA").map(PathBuf::from)
     } else {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-            .filter(|value| !value.is_empty())
+        configured("XDG_RUNTIME_DIR")
+            .or_else(|| configured("XDG_CACHE_HOME"))
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .or_else(|| configured("HOME").map(|home| PathBuf::from(home).join(".cache")))
     };
-    let base = base
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::other("No private user cache directory"))?;
-    Ok(base.join("GoDD-Unslop").join("claude-display"))
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if !base.is_absolute() {
+        return Err(io::Error::other("No private user cache directory"));
+    }
+    Ok(Some(base.join("GoDD-Unslop").join("claude-display")))
 }
 
 fn is_message_id(name: &str) -> bool {
@@ -320,6 +330,9 @@ fn process_batch(cache: &Path, batch: &Batch) -> io::Result<String> {
         return close_failed_message(cache, &path, &receipt, batch);
     }
     if batch.final_batch {
+        if batch.index == 0 {
+            return finish_single_batch(cache, &path, &receipt, batch);
+        }
         return finish_message(
             cache,
             &path,
@@ -330,6 +343,56 @@ fn process_batch(cache: &Path, batch: &Batch) -> io::Result<String> {
         );
     }
     store_batch(cache, &path, &receipt, batch)
+}
+
+fn finish_single_batch(
+    cache: &Path,
+    path: &Path,
+    receipt: &Path,
+    batch: &Batch,
+) -> io::Result<String> {
+    let display = format_single_batch(batch)?;
+    let digests = seal(&Sha256::digest(batch.delta.as_bytes()))?;
+
+    // The reservation and the first multipart snapshot compete for the same name.
+    // A complete single batch does not need the shared lock to claim that name.
+    if !publish_cache_file(path, SINGLE_BATCH_RESERVATION, false)? {
+        if let Some(display) = read_receipt(receipt, batch)? {
+            return Ok(display);
+        }
+        if let Some(existing) = read_cache_file(path, MAX_PENDING_BYTES)?
+            && existing != SINGLE_BATCH_RESERVATION
+        {
+            return close_failed_message(cache, path, receipt, batch);
+        }
+    }
+
+    let published = publish_cache_file(receipt, &digests, false)?;
+    let _ = remove_if_present(path);
+    if let Ok(Some(_lock)) = try_cache_lock(cache) {
+        let _ = prune_cache(cache);
+    }
+    if published {
+        return Ok(display);
+    }
+    read_receipt(receipt, batch)?
+        .ok_or_else(|| io::Error::other("Claude display receipt disappeared"))
+}
+
+fn format_single_batch(batch: &Batch) -> io::Result<String> {
+    format_prose(&batch.delta)
+        .map(|text| text.into_owned())
+        .map_err(io::Error::other)
+}
+
+fn reject_conflicting_batch(path: &Path, receipt: &Path, batch: &Batch) -> io::Result<String> {
+    let published = publish_cache_file(receipt, &[], false)?;
+    let _ = remove_if_present(path);
+    if published {
+        return Ok(String::new());
+    }
+    read_receipt(receipt, batch)?
+        .ok_or_else(|| io::Error::other("Claude display receipt disappeared"))
 }
 
 fn store_batch(cache: &Path, path: &Path, receipt: &Path, batch: &Batch) -> io::Result<String> {
@@ -349,6 +412,10 @@ fn store_batch(cache: &Path, path: &Path, receipt: &Path, batch: &Batch) -> io::
                     "Too many unfinished Claude display messages",
                 ));
             }
+            if current.as_deref() == Some(SINGLE_BATCH_RESERVATION) {
+                return reject_conflicting_batch(path, receipt, batch).map(Some);
+            }
+            let replace = current.is_some();
             let mut bytes = current.unwrap_or_default();
             let frames = index_frames(&bytes)?;
             if let Some(existing) = frames.get(&batch.index) {
@@ -368,7 +435,9 @@ fn store_batch(cache: &Path, path: &Path, receipt: &Path, batch: &Batch) -> io::
             bytes.extend((payload.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&payload);
             // Replace the cache name. Never append to or truncate an existing file.
-            publish_cache_file(path, &bytes, true)?;
+            if !publish_cache_file(path, &bytes, replace)? {
+                return reject_conflicting_batch(path, receipt, batch).map(Some);
+            }
 
             // A final hook can record failure independently while this lock is held.
             if let Some(display) = read_receipt(receipt, batch)? {
@@ -867,6 +936,44 @@ mod tests {
         );
         assert!(waited);
         assert_eq!(display, "確認しました。3回だけ再送します.");
+    }
+
+    #[test]
+    fn single_final_conflicts_with_existing_split_batches() {
+        let root = isolated_cache();
+        let cache = root.path().join("cache");
+        process_batch(&cache, &batch(0, false, "確認を行いました。")).unwrap();
+        let lock = try_cache_lock(&cache).unwrap().unwrap();
+        let single = batch(0, true, "異なる本文。");
+        assert_eq!(process_batch(&cache, &single).unwrap(), DISPLAY_ERROR);
+        assert!(fs::read(receipt(&cache)).unwrap().is_empty());
+        drop(lock);
+        assert_eq!(
+            process_batch(&cache, &batch(1, false, "遅れました。")).unwrap(),
+            ""
+        );
+        assert_eq!(
+            process_batch(&cache, &batch(2, true, "")).unwrap(),
+            DISPLAY_ERROR
+        );
+        assert!(!pending(&cache).exists());
+    }
+
+    #[test]
+    fn split_writer_cannot_overwrite_a_single_batch_reservation() {
+        let root = isolated_cache();
+        let cache = root.path().join("cache");
+        assert!(publish_cache_file(&pending(&cache), SINGLE_BATCH_RESERVATION, false).unwrap());
+        assert_eq!(
+            process_batch(&cache, &batch(0, false, "分割された本文。")).unwrap(),
+            ""
+        );
+        assert!(fs::read(receipt(&cache)).unwrap().is_empty());
+        assert!(!pending(&cache).exists());
+        assert_eq!(
+            process_batch(&cache, &batch(0, true, "確認を行いました。")).unwrap(),
+            DISPLAY_ERROR
+        );
     }
 
     #[test]
