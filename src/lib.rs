@@ -281,6 +281,11 @@ fn quote_ranges_in_prose(
 }
 
 fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
+    static PUNCTUATED_BOUNDARY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^\p{P}+(?:\s|$)").expect("constant punctuation pattern")
+        });
+
     let following = &text[offset..];
     // Closing emphasis can immediately follow a possessive, as in **Users'**.
     let following = if offset == text_end {
@@ -288,11 +293,10 @@ fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
     } else {
         following
     };
-    let mut following = following.chars();
-    following.next().is_none_or(|next| {
+    following.chars().next().is_none_or(|next| {
         next.is_whitespace()
-            || matches!(next, '、' | '。' | '，' | '．')
-            || (next.is_ascii_punctuation() && following.next().is_none_or(char::is_whitespace))
+            || matches!(next, '、' | '。')
+            || PUNCTUATED_BOUNDARY.is_match(following)
     })
 }
 
