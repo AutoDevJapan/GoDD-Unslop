@@ -80,6 +80,11 @@ const INDEX_LINK: Error =
     Error("Gitでシンボリックリンクとして登録されています。リンク先を確認してください。");
 const INDEX: Error =
     Error("Gitのインデックスを確認できません。git status で状態を確認してください。");
+const CODEX_LIMIT: u64 = 32 * 1024;
+const CODEX_CHAIN: Error = Error(
+    "GoDD Unslopを追加すると、ルートからこのファイルまでの指示がCodexの標準上限32 KiBに達します。指示を短くしてからやり直してください。",
+);
+const CODEX_FILES: [&str; 2] = ["AGENTS.override.md", "AGENTS.md"];
 
 /// Install or refresh the project instructions. Returns the absolute paths changed.
 pub fn install(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
@@ -341,7 +346,95 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Instal
             plan.push(change);
         }
     }
+    if matches!(operation, Operation::Install) {
+        check_codex_chain(root, &plan)?;
+    }
     Ok(plan)
+}
+
+fn check_codex_chain(root: &Path, plan: &[Change]) -> Result<(), InstallError> {
+    let mut before = 0;
+    let mut after = 0;
+    for name in CODEX_FILES {
+        let path = root.join(name);
+        let size = instruction_size(&path)?;
+        let updated = plan
+            .iter()
+            .find(|change| change.path == path)
+            .and_then(|change| change.replacement.as_ref());
+        if before == 0 {
+            before = size;
+        }
+        if after == 0 {
+            after = updated.map_or(size, |text| text.len() as u64);
+        }
+    }
+    if after <= before
+        || (metadata(&root.join(".git"))?.is_some_and(|info| info.is_dir())
+            && metadata(&root.join(".git/HEAD"))?.is_none())
+    {
+        return Ok(());
+    }
+    let files = read_git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":(glob)**/AGENTS.md",
+            ":(glob)**/AGENTS.override.md",
+        ],
+    )?;
+    for bytes in files
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        #[cfg(unix)]
+        let relative = {
+            use std::os::unix::ffi::OsStrExt;
+            Path::new(std::ffi::OsStr::from_bytes(bytes))
+        };
+        #[cfg(not(unix))]
+        let relative = Path::new(std::str::from_utf8(bytes).map_err(|_| INDEX)?);
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(INDEX.into());
+        }
+        let Some(parent) = relative.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+            continue;
+        };
+        let mut size = 0_u64;
+        for directory in parent
+            .ancestors()
+            .take_while(|path| !path.as_os_str().is_empty())
+        {
+            let selected = CODEX_FILES
+                .iter()
+                .map(|name| instruction_size(&root.join(directory).join(name)))
+                .find(|result| !matches!(result, Ok(0)))
+                .transpose()?
+                .unwrap_or(0);
+            size = size.saturating_add(selected);
+        }
+        if before.saturating_add(size) <= CODEX_LIMIT && after.saturating_add(size) > CODEX_LIMIT {
+            return Err(InstallError::at(relative, CODEX_CHAIN));
+        }
+    }
+    Ok(())
+}
+
+fn instruction_size(path: &Path) -> Result<u64, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() => Ok(info.len()),
+        Ok(_) => Ok(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(_) => Err(READ),
+    }
 }
 
 fn plan_change(
@@ -378,7 +471,10 @@ fn plan_change(
             let remove_file = matches!(block.origin, Origin::Created);
             let mut remaining = current.to_owned();
             remaining.replace_range(block.removal_range(current), "");
-            (!remove_file || !remaining.is_empty()).then_some(remaining)
+            let keep_file = !remove_file || !remaining.is_empty();
+            #[cfg(windows)]
+            let keep_file = keep_file || windows::has_named_stream(path).map_err(|_| READ)?;
+            keep_file.then_some(remaining)
         }
         (Operation::Uninstall, None) => return Ok(None),
     };
@@ -438,28 +534,13 @@ fn check_index(root: &Path) -> Result<(), InstallError> {
     {
         return Ok(());
     }
-    let mut command = std::process::Command::new("git");
-    command
-        .current_dir(root)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_WORK_TREE")
-        .args(["ls-files", "--stage", "-z", "--"]);
+    let mut args: Vec<_> = ["ls-files", "--stage", "-z", "--"]
+        .map(String::from)
+        .to_vec();
     for target in &TARGETS {
-        command.arg(format!(":(icase){}", target.name));
+        args.push(format!(":(icase){}", target.name));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let result = command.output().map_err(|_| INDEX)?;
-    if !result.status.success() {
-        return Err(INDEX.into());
-    }
-    for row in result
-        .stdout
+    for row in read_git(root, &args)?
         .split(|byte| *byte == 0)
         .filter(|row| !row.is_empty())
     {
@@ -478,6 +559,29 @@ fn check_index(root: &Path) -> Result<(), InstallError> {
         }
     }
     Ok(())
+}
+
+fn read_git(root: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<Vec<u8>, Error> {
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = command.output().map_err(|_| INDEX)?;
+    result
+        .status
+        .success()
+        .then_some(result.stdout)
+        .ok_or(INDEX)
 }
 
 fn read(path: &Path) -> Result<String, Error> {
@@ -663,6 +767,12 @@ fn confirm_original(root: &Path, change: &Change) -> Result<(), Error> {
     if current != change.original || permissions != change.permissions {
         return Err(Error(
             "処理中に指示ファイルが変更されました。操作をやり直してください。",
+        ));
+    }
+    #[cfg(windows)]
+    if change.replacement.is_none() && windows::has_named_stream(&change.path).map_err(|_| READ)? {
+        return Err(Error(
+            "処理中に指示ファイルに代替データストリームが追加されました。操作をやり直してください。",
         ));
     }
     Ok(())
@@ -882,14 +992,15 @@ impl<'a> Staging<'a> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        let mut file = if change.original.is_none() {
-            stage_new_unix_file(&options, &change.path, &staged_path)?
-        } else {
+        if change.original.is_some() {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).open(&staged_path).map_err(|_| WRITE)?
+            options.mode(0o600);
+        }
+        let mut file = match change.original.as_ref() {
+            #[cfg(any(unix, windows))]
+            None => stage_new_file(&mut options, &change.path, &staged_path)?,
+            _ => options.open(&staged_path).map_err(|_| WRITE)?,
         };
-        #[cfg(not(unix))]
-        let mut file = options.open(&staged_path).map_err(|_| WRITE)?;
 
         file.write_all(replacement.as_bytes()).map_err(|_| WRITE)?;
         #[cfg(unix)]
@@ -980,13 +1091,20 @@ fn create_stage_directory(git: &Path) -> Result<PathBuf, Error> {
     }
 }
 
-#[cfg(unix)]
-fn stage_new_unix_file(
-    options: &OpenOptions,
+#[cfg(any(unix, windows))]
+fn stage_new_file(
+    options: &mut OpenOptions,
     target: &Path,
     staged_path: &Path,
 ) -> Result<File, Error> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    }
 
     let stage_name = staged_path
         .parent()
@@ -996,26 +1114,40 @@ fn stage_new_unix_file(
     name.push(stage_name);
     name.push(".empty");
     let empty_path = target.with_file_name(name);
-    // Let the destination directory and umask determine the permissions. The
-    // only scratch file in the worktree has zero bytes.
+    // Create with the destination directory's permissions. Write the body
+    // only after moving the empty file to the staging directory.
     let file = options.open(&empty_path).map_err(|_| WRITE)?;
+    #[cfg(unix)]
     let opened = file.metadata().map_err(|_| WRITE)?;
+    #[cfg(windows)]
+    let opened = windows::file_info(&file).map_err(|_| WRITE)?;
+    #[cfg(unix)]
     let matches_opened = |path: &Path| {
         fs::symlink_metadata(path).is_ok_and(|info| {
             info.is_file() && info.ino() == opened.ino() && info.dev() == opened.dev()
         })
     };
-    if fs::rename(&empty_path, staged_path).is_err() {
+    #[cfg(windows)]
+    let matches_opened = |path: &Path| windows::matches_file(path, &opened);
+    #[cfg(unix)]
+    let moved = fs::rename(&empty_path, staged_path);
+    #[cfg(windows)]
+    let moved = windows::move_new(&empty_path, staged_path);
+    if moved.is_err() {
         if matches_opened(&empty_path) {
             let _ = fs::remove_file(&empty_path);
         }
         return Err(WRITE);
     }
-    if !matches_opened(staged_path)
-        || !file
-            .metadata()
-            .is_ok_and(|info| info.nlink() == 1 && info.len() == 0)
-    {
+    #[cfg(unix)]
+    let single_empty_file = file
+        .metadata()
+        .is_ok_and(|info| info.nlink() == 1 && info.len() == 0);
+    #[cfg(windows)]
+    let single_empty_file = windows::file_info(&file).is_ok_and(|info| {
+        info.nNumberOfLinks == 1 && info.nFileSizeHigh == 0 && info.nFileSizeLow == 0
+    });
+    if !matches_opened(staged_path) || !single_empty_file {
         return Err(WRITE);
     }
     Ok(file)
@@ -1097,8 +1229,20 @@ fn move_new(source: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 mod windows {
-    use super::{Path, fs, io};
-    use std::{os::windows::ffi::OsStrExt, ptr};
+    use super::{File, OpenOptions, Path, fs, io};
+    use std::{
+        mem::MaybeUninit,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+            GetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
+        },
+    };
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1125,6 +1269,64 @@ mod windows {
         // Canonicalizing the parent gives Win32 a verbatim path, including for
         // long paths and UNC shares, without following the final file name.
         Ok(wide(&fs::canonicalize(parent)?.join(name)))
+    }
+
+    pub(super) fn has_named_stream(path: &Path) -> io::Result<bool> {
+        let path = wide_file(path)?;
+        let mut stream = MaybeUninit::<WIN32_FIND_STREAM_DATA>::uninit();
+        // SAFETY: path is NUL-terminated and stream has the documented output size.
+        let search = unsafe {
+            FindFirstStreamW(
+                path.as_ptr(),
+                FindStreamInfoStandard,
+                stream.as_mut_ptr().cast(),
+                0,
+            )
+        };
+        if search == INVALID_HANDLE_VALUE {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error().map(|code| code as u32) {
+                // A filesystem without stream support reports ERROR_INVALID_PARAMETER.
+                Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER) => Ok(false),
+                _ => Err(error),
+            };
+        }
+        // The first stream of a file is always the unnamed data stream.
+        // SAFETY: search is a valid enumeration handle and stream is writable.
+        let found = unsafe { FindNextStreamW(search, stream.as_mut_ptr().cast()) };
+        let named = if found != 0 {
+            Ok(true)
+        } else {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error().map(|code| code as u32) {
+                Some(ERROR_HANDLE_EOF) => Ok(false),
+                _ => Err(error),
+            }
+        };
+        // SAFETY: FindFirstStreamW returned this handle and it has not been closed.
+        unsafe { FindClose(search) };
+        named
+    }
+
+    pub(super) fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the File keeps the handle open and info is a writable output buffer.
+        result(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) })?;
+        Ok(info)
+    }
+
+    pub(super) fn matches_file(path: &Path, opened: &BY_HANDLE_FILE_INFORMATION) -> bool {
+        OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .and_then(|file| file_info(&file))
+            .is_ok_and(|info| {
+                info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && info.dwVolumeSerialNumber == opened.dwVolumeSerialNumber
+                    && info.nFileIndexHigh == opened.nFileIndexHigh
+                    && info.nFileIndexLow == opened.nFileIndexLow
+            })
     }
 
     pub(super) fn volume(path: &Path) -> io::Result<Vec<u16>> {
