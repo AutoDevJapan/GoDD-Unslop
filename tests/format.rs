@@ -110,25 +110,57 @@ fn keeps_patch_bytes_in_a_prose_report() {
 
 #[cfg(feature = "mcp")]
 #[test]
-fn cli_formats_stdin_without_changing_line_endings() {
+fn cli_formats_stdin_and_files_preserving_bom_and_line_endings() {
+    use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_godd-unslop"))
-        .args(["format", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all("設定の確認を行いました。\r\n".as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert!(output.stderr.is_empty());
-    assert_eq!(output.stdout, "設定を確認しました。\r\n".as_bytes());
+    let exe = env!("CARGO_BIN_EXE_godd-unslop");
+    let path = std::env::temp_dir().join(format!("godd-unslop-format-{}.txt", std::process::id()));
+    for prefix in ["", "\u{feff}"] {
+        let source = format!("{prefix}設定の確認を行いました。\r\n");
+        let expected = format!("{prefix}設定を確認しました。\r\n");
+        let mut child = Command::new(exe)
+            .args(["format", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(source.as_bytes())
+            .unwrap();
+        let stdin_output = child.wait_with_output().unwrap();
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(source.as_bytes()).unwrap();
+        drop(file);
+        let file_output = Command::new(exe).arg("format").arg(&path).output();
+        let input_after = fs::read(&path);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(input_after.unwrap(), source.as_bytes());
+
+        for (input, output) in [("stdin", stdin_output), ("file", file_output.unwrap())] {
+            assert!(
+                output.status.success(),
+                "{input}, prefix {prefix:?}: {output:?}"
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "{input}, prefix {prefix:?}: {output:?}"
+            );
+            assert_eq!(
+                output.stdout,
+                expected.as_bytes(),
+                "{input}, prefix {prefix:?}"
+            );
+        }
+    }
 }
