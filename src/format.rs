@@ -27,9 +27,9 @@ static CONFIG_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^[ \t]*(?:-[ \t]+)?(?:[\p{L}_][\p{L}\p{N}_.-]*|"(?:[^"\\]|\\.)+"|'(?:[^']|'')+')[ \t]*(?:=[ \t]*\S|:[ \t]+\S|:[ \t]*$)"#)
         .expect("constant configuration pattern")
 });
-static ENTITY_QUOTE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)&(?:ldquo|rdquo|lsquo|rsquo|quot|#0*(?:8220|8221|8216|8217|34)|#x0*(?:201c|201d|2018|2019|22));")
-        .expect("constant quote entities pattern")
+static DIFF_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:diff --git [^\r\n]+|--- [^\r\n]+\r?\n\+\+\+ [^\r\n]+)(?:\r?$)")
+        .expect("constant diff header pattern")
 });
 
 fn delimited_records(text: &str, delimiter: char) -> bool {
@@ -106,49 +106,15 @@ fn html_literals(text: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-fn entity_quotes(text: &str, prose: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
-    let mut pending = [None; 3];
-    let mut ranges = Vec::new();
-    for matched in ENTITY_QUOTE.find_iter(text) {
-        let index = prose.partition_point(|span| span.end <= matched.start());
-        if !prose
-            .get(index)
-            .is_some_and(|span| span.start <= matched.start() && span.end >= matched.end())
-        {
-            continue;
-        }
-        let entity = matched.as_str().to_ascii_lowercase();
-        let entity = &entity[1..entity.len() - 1];
-        let name = if let Some(code) = entity.strip_prefix("#x") {
-            code.trim_start_matches('0')
-        } else if let Some(code) = entity.strip_prefix('#') {
-            code.trim_start_matches('0')
-        } else {
-            entity
-        };
-        let (kind, opening) = match name {
-            "ldquo" | "8220" | "201c" => (0, true),
-            "rdquo" | "8221" | "201d" => (0, false),
-            "lsquo" | "8216" | "2018" => (1, true),
-            "rsquo" | "8217" | "2019" => (1, false),
-            _ => (2, pending[2].is_none()),
-        };
-        if opening {
-            pending[kind].get_or_insert(matched.start());
-        } else if let Some(start) = pending[kind].take() {
-            ranges.push(start..matched.end());
-        }
-    }
-    ranges
-}
-
 fn is_yaml_marker(line: &str) -> bool {
     matches!(line, "---" | "..." | "%YAML 1.1" | "%YAML 1.2")
-        || ["---", "..."].iter().any(|marker| {
-            line.strip_prefix(marker).is_some_and(|tail| {
-                tail.starts_with([' ', '\t']) && tail.trim_start().starts_with('#')
+        || ["---", "...", "%YAML 1.1", "%YAML 1.2"]
+            .iter()
+            .any(|marker| {
+                line.strip_prefix(marker).is_some_and(|tail| {
+                    tail.starts_with([' ', '\t']) && tail.trim_start().starts_with('#')
+                })
             })
-        })
 }
 
 fn structured(text: &str) -> bool {
@@ -192,7 +158,9 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
     let mut protected = quote_ranges_in_prose(text, &prose, true, true);
     protected.extend(LITERAL.find_iter(text).map(|item| item.range()));
     protected.extend(html_literals(text));
-    protected.extend(entity_quotes(text, &prose));
+    if let Some(diff) = DIFF_BEGIN.find(text) {
+        protected.push(diff.start()..text.len());
+    }
     let mut rewritten = String::new();
     let mut copied = 0;
     for range in editable_ranges(prose, &mut protected) {
