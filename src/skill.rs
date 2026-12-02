@@ -1,4 +1,4 @@
-//! Portable skill installation, with explicit destination and no host configuration edits.
+//! Copy the bundled Skill into a directory chosen by the caller. Host settings stay intact.
 use crate::Error;
 use std::{fs, path::Path};
 pub const CONTENT: &str = include_str!("../docs/distribution/godd-unslop-SKILL.md");
@@ -41,7 +41,7 @@ pub fn install(root: &Path) -> Result<std::path::PathBuf, Error> {
             return Ok(target);
         }
         return Err(Error(
-            "異なる既存Skillがあります。保存先を分けるか内容を確認してください。",
+            "保存先に内容の異なる godd-unslop/SKILL.md があります。内容を確認するか、別のルートフォルダーを指定してください。",
         ));
     }
     use std::io::Write;

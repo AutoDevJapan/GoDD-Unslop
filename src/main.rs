@@ -28,7 +28,33 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     let command = args.first().map(String::as_str).unwrap_or("help");
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "godd-unslop --version\ngodd-unslop format [FILE|-]\ngodd-unslop analyze|plan|features [FILE|-] [--json] [--strict]\ngodd-unslop compare ORIGINAL REWRITE [--json] [--strict]\ngodd-unslop style-learn|style-review [JSON_FILE|-]\ngodd-unslop dispatch [JSON_FILE|-]\ngodd-unslop rewrite [JSON_FILE|-]\ngodd-unslop install-skill SKILLS_ROOT\ngodd-unslop install-repo [--check] [REPOSITORY]\ngodd-unslop uninstall-repo [REPOSITORY]\ngodd-unslop relationship-put [JSON_FILE|-]\ngodd-unslop relationship-get|relationship-delete ID\ngodd-unslop relationship-list\ngodd-unslop rewrite-for|context-for ID [JSON_FILE|-]\ngodd-unslop serve\nファイルを省略すると、標準入力から読み込みます。\ninstall-repo と uninstall-repo は、パスを省略すると現在のフォルダーを使います。\ninstall-repo --check はファイルを変更せず、導入や更新が必要な場合に終了コード1を返します。\nfeaturesで機能の一覧だけを表示する場合は、--catalogを指定してください。\n\n終了コード\n  0  正常に終了しました。\n  1  --strict を指定したときに、指摘または比較の差分がありました。\n  2  入力に誤りがあるか、実行に失敗しました。"
+            "godd-unslop --version
+godd-unslop format [FILE|-]
+godd-unslop analyze|plan|features [FILE|-] [--json] [--strict]
+godd-unslop compare ORIGINAL REWRITE [--json] [--strict]
+godd-unslop style-learn|style-review [JSON_FILE|-]
+godd-unslop dispatch [JSON_FILE|-]
+godd-unslop rewrite [JSON_FILE|-]
+godd-unslop install-skill SKILLS_ROOT
+godd-unslop install-repo [--check] [REPOSITORY]
+godd-unslop uninstall-repo [REPOSITORY]
+godd-unslop relationship-put [JSON_FILE|-]
+godd-unslop relationship-get|relationship-delete ID
+godd-unslop relationship-list
+godd-unslop rewrite-for|context-for ID [JSON_FILE|-]
+godd-unslop serve
+
+標準入力から読むには、[FILE|-] や [JSON_FILE|-] の位置に - を指定するか、ファイル名を省略してください。
+compare で標準入力を使う場合は、原文か改稿のどちらか一方に - を指定してください。
+install-repo と uninstall-repo は、リポジトリのパスを省略すると現在のフォルダーを使います。
+install-repo --check は、ファイルに書き込まず、変更が必要なファイルの一覧を表示します。
+ルールや集計項目の一覧だけを表示するには、godd-unslop features --catalog を実行してください。
+
+終了コード
+  0  正常に終了しました。
+  1  --strict を付けたときに、指摘があるか原文と改稿に差があります。
+     install-repo --check では、導入や更新が必要です。
+  2  入力に誤りがあるか、実行に失敗しました。"
         );
         return Ok(0);
     }
@@ -38,7 +64,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
                 .get(1)
                 .is_some_and(|path| path.starts_with('-') && path != "-")
         {
-            return Err("formatには文章のファイルか標準入力を指定してください。".into());
+            return Err("format には文章のファイルを1つ指定してください。標準入力を使う場合はファイル名を省略するか - を指定してください。".into());
         }
         let original = read(
             args.get(1).map(String::as_str),
@@ -61,7 +87,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     }
     if command == "install-skill" {
         if args.len() != 2 {
-            return Err("install-skillにはSkillのルートフォルダーを1つ指定してください。".into());
+            return Err("install-skill には、アプリが Skill を探すフォルダーを1つ指定してください。その下に godd-unslop/SKILL.md を保存します。".into());
         }
         let path = godd_unslop::skill::install(std::path::Path::new(&args[1]))
             .map_err(|e| e.to_string())?;
@@ -115,7 +141,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
             }
             _ => {
                 return Err(
-                    "相手の登録・取得・削除は相手のidや入力JSONを指定してください。".into(),
+                    "godd-unslop --help を実行し、相手の設定に使うコマンドの引数を確認してください。".into(),
                 );
             }
         };
@@ -141,7 +167,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
         return Err("入力ファイルが多すぎます。".into());
     }
     if catalog && (command != "features" || !paths.is_empty()) {
-        return Err("--catalogはfeatures専用です。".into());
+        return Err("--catalog を使うには、入力ファイルを指定せず godd-unslop features --catalog を実行してください。".into());
     }
     let json_limit = 2 * 1024 * 1024;
     let action = match command {
@@ -154,7 +180,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
         }
         "compare" => {
             if paths.len() != 2 || paths.iter().filter(|p| **p == "-").count() > 1 {
-                return Err("比較する2ファイルを指定してください。".into());
+                return Err("原文と改稿を1つずつ指定してください。標準入力を使う場合は、どちらか一方だけを - にしてください。".into());
             }
             json!({"action":"compare","original":read(Some(paths[0]), godd_unslop::MAX_TEXT_BYTES)?,"rewrite":read(Some(paths[1]), godd_unslop::MAX_TEXT_BYTES)?})
         }
@@ -195,7 +221,7 @@ fn main() -> ExitCode {
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
         if raw_args.next().is_some() {
-            eprintln!("版の確認には--versionまたは-Vだけを指定してください。");
+            eprintln!("バージョンを表示するには、--version または -V を単独で指定してください。");
             return ExitCode::from(2);
         }
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
@@ -253,7 +279,7 @@ fn run_application() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "serve") {
         if args.len() != 1 {
-            eprintln!("serveに引数は付けません。");
+            eprintln!("MCP サーバーを起動するには、serve だけを指定してください。");
             return ExitCode::from(2);
         }
         let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()

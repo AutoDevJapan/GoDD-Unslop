@@ -4,43 +4,43 @@ pub fn tools() -> Value {
     let descriptors = [
         (
             "unslop_rewrite",
-            "明示入力をChatGPTサブスク経由のCodex CLIで自然な日本語へ書き換え、原文と比較を返す",
+            "text の原文を自然な日本語に書き直し、原文との比較を返します。改稿時は ChatGPT サブスクでログインした Codex CLI が原文と指定された補助設定を ChatGPT に送ります。",
             json!({"text":{"type":"string"},"profile":{"type":"object"},"preserve":{"type":"array","items":{"type":"string"}},"context":crate::rewrite::context_schema()}),
             vec!["text"],
         ),
         (
             "unslop_analyze",
-            "読み手が理解しにくい表現の候補を調べる",
+            "text に原稿を指定すると、読み手が迷いそうな表現と、その位置を返します。",
             json!({"text":{"type":"string"}}),
             vec!["text"],
         ),
         (
             "unslop_compare",
-            "原文と改稿を比較し、数量や意味を確認するための差分を返す",
+            "original に原文、rewrite に改稿を指定してください。変更箇所を含む範囲と、数量表現などを照合した結果を返します。",
             json!({"original":{"type":"string"},"rewrite":{"type":"string"}}),
             vec!["original", "rewrite"],
         ),
         (
             "unslop_plan",
-            "文章の用途と元の内容を保つための推敲手順を返す",
+            "text に原稿を指定すると、分析結果と推敲の手順を返します。参考情報を結果に添えるには、context に文字列を指定してください。",
             json!({"text":{"type":"string"},"context":{"type":"string"}}),
             vec!["text"],
         ),
         (
             "unslop_features",
-            "対応するルールの一覧と、入力した文章の特徴を返す",
+            "text を省略すると、対応するルールや集計項目を返します。text を指定すると、本文を集計した結果も返します。",
             json!({"text":{"type":"string"}}),
             vec![],
         ),
         (
             "unslop_style_learn",
-            "明示した修正例から改行と空行の選択を学び、保存可能な文体設定を返す",
+            "examples の before と after に修正前後の文章を指定してください。改行や空行、句読点の修正を文体設定 profile にまとめて返します。",
             json!({"examples":{"type":"array","items":{"type":"object","properties":{"before":{"type":"string"},"after":{"type":"string"}},"required":["before","after"],"additionalProperties":false}},"profile":{"type":"object"}}),
             vec!["examples"],
         ),
         (
             "unslop_style_review",
-            "学習済み文体設定と文章の改行位置・間隔を照合する",
+            "text に見直す原稿、profile に保存した文体設定を指定してください。改行や空行、句読点を見直す候補を返します。",
             json!({"text":{"type":"string"},"profile":{"type":"object"}}),
             vec!["text", "profile"],
         ),
@@ -63,7 +63,7 @@ mod transport {
             ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_server_info(identity)
                 .with_instructions(
-                    "指定された文章や修正例を分析し、確認する箇所や推敲の手順を返します。\n作者の判定は行いません。unslop_rewriteは明示入力を書き換えます。意味の一致は保証しません。",
+                    "原稿を点検するには unslop_analyze、見直す手順を知るには unslop_plan を使ってください。点検結果は文章を見直すための候補です。作者の判定には使えません。\n改稿を頼まれたときは、送ってよい原稿を unslop_rewrite に渡してください。Codex CLI が原稿と指定された補助設定を ChatGPT に送ります。意味が保たれたかは、原文と改稿を読み比べてください。",
                 )
         }
         async fn list_tools(

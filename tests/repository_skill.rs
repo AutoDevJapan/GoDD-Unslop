@@ -139,9 +139,9 @@ fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
     assert_eq!(repository_skill::install(&root).unwrap(), changed);
     for path in &changed {
         let text = fs::read_to_string(path).unwrap();
-        assert!(text.contains("GoDD Unslop"));
-        assert!(text.contains("出力前に"));
-        assert!(text.contains("Markdownで次の行に"));
+        assert!(text.contains("## GoDD Unslop\n\n"));
+        assert!(text.contains("行末にバックスラッシュ"));
+        assert!(text.contains("原文や資料と読み比べ"));
         assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
         assert_eq!(text.matches(END).count(), 1);
     }
@@ -254,7 +254,8 @@ fn refreshing_a_block_and_removing_it_preserve_later_user_edits() {
     );
     let refreshed = fs::read_to_string(root.join(AGENTS)).unwrap();
     assert!(refreshed.starts_with("追加の前書き\n"));
-    assert!(refreshed.contains("出力前に"));
+    assert!(refreshed.contains("## GoDD Unslop\r\n\r\n"));
+    assert!(refreshed.contains("docs/distribution/godd-unslop-SKILL.md"));
     assert!(!refreshed.contains("Old release guidance"));
     assert!(refreshed.ends_with(&format!("{END}\n編集した規則。")));
 

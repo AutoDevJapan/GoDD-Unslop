@@ -60,7 +60,7 @@ fn codex_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     } else {
         "codex-contract"
     });
-    // Cargo test needs a Rust toolchain; RUSTC also supports a custom compiler path.
+    // Use the compiler specified by RUSTC or look for rustc on PATH.
     let mut compiler = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
     compiler
         .args(["--edition=2024", "--crate-name", "codex_contract"])
@@ -77,7 +77,7 @@ fn codex_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     }
     let compiled = compiler
         .output()
-        .expect("the contract fixture requires rustc on PATH or RUSTC");
+        .expect("set RUSTC or add rustc to PATH to compile the Codex fixture");
     assert!(
         compiled.status.success(),
         "{}",
