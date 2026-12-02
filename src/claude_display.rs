@@ -123,14 +123,18 @@ fn create_cache(cache: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn maintain_cache(cache: &Path) -> io::Result<(File, usize)> {
+fn maintain_cache(cache: &Path) -> io::Result<Option<(File, usize)>> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(cache.join(".lock"))?;
-    lock.lock()?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     let mut pending = 0;
     for entry in cache.read_dir()?.flatten() {
         let name = entry.file_name();
@@ -150,7 +154,7 @@ fn maintain_cache(cache: &Path) -> io::Result<(File, usize)> {
             }
         }
     }
-    Ok((lock, pending))
+    Ok(Some((lock, pending)))
 }
 
 fn process_batch(cache: &Path, batch: &Batch) -> io::Result<String> {
@@ -170,7 +174,16 @@ fn process_batch(cache: &Path, batch: &Batch) -> io::Result<String> {
     }
     let _cache_lock = if batch.index == 0 {
         create_cache(cache)?;
-        let (lock, pending) = maintain_cache(cache)?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        let (lock, pending) = loop {
+            if let Some(cache) = maintain_cache(cache)? {
+                break cache;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other("Display cache is busy"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
         if pending >= MAX_PENDING_MESSAGES {
             return Err(io::Error::other(
                 "Too many unfinished Claude display messages",

@@ -17,6 +17,8 @@ fn preserves_code_quotes_links_and_structured_data() {
         "著者は'確認を行いました'と書きました。",
         "「前の段落です。\n\n確認を行いました。」と書いてあります。",
         "インライン <code>確認を行いました。</code> の例です。",
+        "インライン <code><samp>値</samp>確認を行いました。</code> の例です。",
+        "答えは <q>確認を行いました。</q> でした。",
         "`確認を行いました`",
         "[確認を行いました](https://example.org/)",
         "> 確認を行いました。\r\n",
@@ -25,16 +27,32 @@ fn preserves_code_quotes_links_and_structured_data() {
         "{\"text\":\"\\\"確認を行いました。\\\"\"}\n{\"text\":\"次の行\"}\n",
         "text: 確認を行いました。\ncount: 1\n",
         "# configuration\ntext: 確認を行いました。\ncount: 1\n",
+        "# 設定\n報告:\n  本文: 確認を行いました。\n  件数: 1\n",
         "id,text\n1,確認を行いました。",
+        "id,note,text\n1,\"東京, 日本\",確認を行いました。",
+        "id,note,text\n1,\"東京\n日本\",確認を行いました。",
+        "- text: 確認を行いました。\n- text: 保存を行いました。",
         "<div>確認を行いました。</div>",
         "branch/アプリの2.4.1版/test",
         "確認を行う必要はありません。",
         "安全性の**確認を行いました**。",
         "製品の1.2.3版数です。",
+        "請求額の計算と設定の確認を行いました。",
+        "明日は **アプリの2.4.1版**2件を扱います。",
         "保存しました。",
     ] {
         assert_eq!(format_prose(source).unwrap(), source);
     }
+}
+
+#[test]
+fn output_never_exceeds_the_format_input_limit() {
+    let line = "このアプリの2.4.1版です。\n";
+    let source = format!(
+        "{line}{}",
+        "A".repeat(godd_unslop::MAX_FORMAT_BYTES - line.len())
+    );
+    assert_eq!(format_prose(&source).unwrap(), source);
 }
 
 #[test]
