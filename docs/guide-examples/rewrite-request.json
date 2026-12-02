@@ -1,7 +1,7 @@
 {
   "text": "今月の領収書は既定のフォルダーに保存してください。",
   "context": {
-    "purpose": "上司に渡す書類で、今月の領収書の保存先を伝える。チームで決めた保存先は「経費」フォルダー。",
+    "purpose": "上司向けの書類で、今月の領収書を「経費」フォルダーに保存するよう伝える。保存先はチームで決めた。",
     "recipient": {"relation": "superior", "closeness": "normal"},
     "register": "formal",
     "channel": "report",

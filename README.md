@@ -1,24 +1,25 @@
 # GoDD Unslop
 
-メールや案内文を送る前に、日本語の原稿を点検するツールです。
+日本語のメールや案内文で、読み手が迷いそうな言葉を見つけるツールです。
 
 > 今月の領収書は既定のフォルダーに保存してください。
 
 この文で引っかかるのは「既定」です。\
 保存先が「経費」フォルダーなら、その名前を書けば伝わります。
 
-冒頭の引用文を `article.txt` にUTF-8で保存し、そのフォルダーで次のコマンドを実行してください。
+冒頭の引用文を UTF-8 の `article.txt` に保存してください。\
+ファイルを保存したフォルダーで端末を開き、次のコマンドを実行します。
 
 ```sh
 godd-unslop analyze article.txt
 ```
 
-指摘した箇所と理由をJSONで返します。\
-このコマンドは原稿を外部に送りません。
+端末に結果が JSON で表示されます。`findings` に「既定」の位置と指摘の理由が出ます。\
+点検は端末の中で完結します。
 
 [インストールと使い方（公式Wiki）](https://github.com/AutoDevJapan/GoDD-Unslop/wiki) · [長文のビフォー・アフター](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E9%95%B7%E6%96%87%E3%81%AE%E6%94%B9%E7%A8%BF%E4%BE%8B)
 
-チームのリポジトリで自動で使う手順と、原稿の送信先は、[チームで使う](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%83%81%E3%83%BC%E3%83%A0%E3%81%A7%E4%BD%BF%E3%81%86) を参照してください。
+リポジトリに導入するときや、原稿がどこへ送られるかを調べたいときは、チーム向けのガイドを開いてください。 [チームで使う](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%83%81%E3%83%BC%E3%83%A0%E3%81%A7%E4%BD%BF%E3%81%86)
 
 ## ライセンス
 

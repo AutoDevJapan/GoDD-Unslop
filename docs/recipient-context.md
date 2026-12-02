@@ -1,7 +1,8 @@
 # 相手と場面に合わせて書く
 
-同僚に資料を頼む例と操作手順は[Wiki「相手に合わせて書く」](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/相手に合わせて書く)に移りました。\
-入力には[相手の設定](guide-examples/recipient.json)と[依頼文](guide-examples/recipient-request.json)を使います。
+同僚に資料の送付を頼む例と操作手順は、公式 Wiki にあります。 [Wiki「相手に合わせて書く」](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/相手に合わせて書く)
+
+例を試すには、相手の設定と依頼文の両方を用意してください。 [相手の設定](guide-examples/recipient.json) · [依頼文](guide-examples/recipient-request.json)
 
 - <a name="相手の設定を保存する"></a>[相手の設定を保存する](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/相手に合わせて書く#相手の設定を保存する)
 - <a name="口調と絵文字を調整する"></a>[口調と絵文字を調整する](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/相手に合わせて書く#口調と絵文字を調整する)
