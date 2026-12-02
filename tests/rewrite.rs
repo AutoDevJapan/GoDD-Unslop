@@ -160,6 +160,16 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
         ("JS'!important'を調べます。", "important", "default"),
         ("Windows'… 読み込み中'と表示します。", "読み込み中", "完了"),
         (
+            "画面は Windows' 読み込み中'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
+            "画面は Windows' 読み込み中です。\n\n次の画面を待ってください。'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
             "画面は UI'… Windows 11'と表示します。",
             "Windows 11",
             "Windows 10",

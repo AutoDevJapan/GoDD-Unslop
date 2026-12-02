@@ -306,8 +306,8 @@ fn quote_ranges_in_prose(
                                         ch.is_ascii_digit() || ('０'..='９').contains(&ch)
                                     })
                             });
-                            if (later_openers % 2 == 0 && !can_close)
-                                || is_plural_possessive(text, at, end)
+                            if later_openers % 2 == 0
+                                && (!can_close || is_plural_possessive(text, at, end))
                             {
                                 continue;
                             }
