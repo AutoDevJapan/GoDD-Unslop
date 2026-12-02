@@ -1,5 +1,5 @@
 {
-  "description": "オーナーの文章改善指示から整理した要件。",
+  "description": "オーナーから受けた文章の改善指示をもとに、書き方の要件をまとめています。",
   "rules": [
     {
       "confidence": "explicit",
@@ -22,7 +22,7 @@
       "source_kind": "owner_instruction",
       "source_date": "2026-09-30",
       "id": "owner.noun_chains",
-      "correction": "確定している主体と動作の関係を動詞で書く",
+      "correction": "誰が何をするか分かっているときは、動詞を使って書く",
       "problem": "名詞が続き、誰が何をするか読めない"
     },
     {
@@ -39,7 +39,7 @@
       "source_date": "2026-10-04",
       "id": "owner.match_status",
       "correction": "確認した完了条件に合わせて状態を示す",
-      "problem": "完了のラベルと未完了の本文が一致しない"
+      "problem": "状態は完了と書いてあるが、本文では作業が残っている"
     },
     {
       "confidence": "explicit",
@@ -54,7 +54,7 @@
       "source_kind": "owner_instruction",
       "source_date": "2026-10-02",
       "id": "owner.clear_request",
-      "correction": "案件と起きたこと、判断すると変わる内容を最初に示す",
+      "correction": "どの案件で何が起き、判断によって何が変わるかを最初に伝える",
       "problem": "質問の意味や判断の対象を理解できない"
     },
     {
@@ -63,14 +63,14 @@
       "source_date": "2026-10-04",
       "id": "owner.direct_text",
       "correction": "短い文章はメッセージ本文に書き、長いときは分ける",
-      "problem": "文章のファイルが読めず、伝達の負担が増える"
+      "problem": "文章のファイルを開けないと、用件を伝えにくい"
     },
     {
       "confidence": "explicit",
       "source_kind": "owner_instruction",
       "source_date": "2026-10-05",
       "id": "owner.design_before_ui",
-      "scope": "将来のUI工程。文章のAI判定に転用しない",
+      "scope": "今後、画面やキャラクターを提案・実装するときに適用する。文章をAIが書いたかどうかの判定には使わない。",
       "correction": "画面やキャラクターを先に画像で提案し、方向を決めてから実装する",
       "problem": "汎用的な見た目では製品を使う気にならない"
     },
@@ -79,8 +79,8 @@
       "source_kind": "owner_instruction",
       "source_date": "2026-11-07",
       "id": "owner.semantic_spacing",
-      "correction": "意味のつながる語句・節・文をまとめ、文の境界で必要に応じて改行し、空行で話題や意味の距離を表す。短さや文字数で機械的に分断せず、敬語の有無とは分けて評価する",
-      "problem": "内容のつながりを無視した分断や、話題の距離が伝わらない配置で読みにくくなる"
+      "correction": "意味がつながる語句や文は一緒に書く。文の切れ目には必要に応じて改行し、話題が移るところに空行を入れる。短さや文字数だけで区切らず、敬語の使い方は別に確かめる",
+      "problem": "つながる話が離れたり、別の話が同じ段落に入ったりすると、内容を追いにくい"
     }
   ],
   "schema_version": 1

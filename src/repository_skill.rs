@@ -1,4 +1,4 @@
-//! Install GoDD Unslop in the instruction files that project hosts discover.
+//! Install or remove GoDD Unslop guidance in the instruction files read by supported coding assistants.
 use crate::Error;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::{
@@ -59,16 +59,13 @@ const END: &str = "<!-- godd-unslop:repository:end -->";
 const BOM: char = '\u{feff}';
 const GUIDANCE: &str = concat!(
     "## GoDD Unslop\n\n",
-    "このリポジトリで日本語の返信、文書、メール、Issue、PRなどを書くときは、短い文章にも次の手順を適用してください。\n\n",
-    "1. 書き手と読み手、伝える事実や依頼を確認し、読み手が最初に知りたいことから書きます。",
-    "   操作を案内するときは、どこで何をするか、何が表示されれば成功かを書きます。\n",
-    "2. 条件と動作は一緒に書きます。補足に移るときは行を分け、話題が変わるところには空行を入れます。",
-    "   Markdownで次の行に見せるときは、行末にバックスラッシュを置きます。\n",
-    "3. 出力前に原文や資料と読み比べます。数値、単位、期日、主体、否定、条件、約束と確かさを保ち、",
-    "   引用、コード、URLや機械が読む形式は変えません。原文と読み手に合う口調か、依頼が補足に埋もれていないかを確かめます。\n\n",
+    "日本語の返信、文書、メール、Issue、PRでは、短い文章にも次の手順を使ってください。\n\n",
+    "1. 書き手と読み手、伝える事実や依頼を確かめます。読み手が最初に知りたいことから書き、操作を案内するときは、場所、手順、成功時の表示を示します。\n",
+    "2. 条件と動作は一文につなぎます。補足は改行し、話題が移るときは空行を入れます。Markdownで補足を次の行に表示するには、行末にバックスラッシュを置きます。\n",
+    "3. 出力前に原文や資料と読み比べます。事実、数値、単位、主体、期日、否定、条件、約束と確かさ、引用、コード、URL、機械が読む書式を保ちます。原文と読み手に口調が合うか、依頼が補足に埋もれていないか確かめます。\n",
+    "   `godd-unslop format` が使える場合は、本文を補正し、結果を読み返してください。\n\n",
     "ソフトウェアの更新番号は「バージョン2.4.1」のように書きます。「Windows版」「改訂第3版」は表記を保ちます。\n\n",
-    "言い回しや文体の詳しい例は GoDD Unslop の配布 Skill にあります。",
-    " [GoDD Unslop の Skill](https://github.com/AutoDevJapan/GoDD-Unslop/blob/main/docs/distribution/godd-unslop-SKILL.md)"
+    "[GoDD Unslop の配布 Skill](https://github.com/AutoDevJapan/GoDD-Unslop/blob/main/docs/distribution/godd-unslop-SKILL.md)に詳しい例があります。"
 );
 
 const REDIRECT: Error =
@@ -93,17 +90,17 @@ const CODEX_CHAIN: Error = Error(
 );
 const CODEX_FILES: [&str; 2] = ["AGENTS.override.md", "AGENTS.md"];
 
-/// Install or refresh the project instructions. Returns the absolute paths changed.
+/// Add or refresh the GoDD Unslop block. Return the absolute paths of files written.
 pub fn install(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
     apply(root, Operation::Install)
 }
 
-/// Remove the installed blocks. Returns the absolute paths changed or removed.
+/// Remove the GoDD Unslop blocks. Return the absolute paths of files changed or removed.
 pub fn uninstall(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
     apply(root, Operation::Uninstall)
 }
 
-/// List the files an install would change without writing to the repository.
+/// Return the absolute paths an install would change. Leave the files intact.
 pub fn check(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
     let root = checked_root(root)?;
     Ok(plan_changes(&root, Operation::Install)?
@@ -908,7 +905,7 @@ impl Staged {
         fs::remove_file(self.directory.join(STAGE_RECORD)).map_err(|_| STAGING_ERROR)?;
         match fs::remove_dir(&self.directory) {
             Ok(()) => Ok(()),
-            // An unrelated file placed here belongs to its creator.
+            // Leave any unrelated files in the staging directory.
             Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
             Err(_) => Err(STAGING_ERROR),
         }

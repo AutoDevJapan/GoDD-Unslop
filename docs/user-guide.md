@@ -1,9 +1,9 @@
 # GoDD Unslop ユーザーガイド
 
-使い方は [公式 Wiki](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/Home) へ移りました。初めて使う方は [はじめに](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%81%AF%E3%81%98%E3%82%81%E3%81%AB) を開いてください。
+GoDD Unslop の使い方は公式 Wiki にまとめています。初めて使う方は、インストールと最初の点検の手順を確認してください。 [公式 Wiki](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/Home) · [はじめに](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%81%AF%E3%81%98%E3%82%81%E3%81%AB)
 
 - <a name="インストールと更新"></a>[導入と更新](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%81%AF%E3%81%98%E3%82%81%E3%81%AB#%E3%82%A4%E3%83%B3%E3%82%B9%E3%83%88%E3%83%BC%E3%83%AB%E3%81%A8%E6%9B%B4%E6%96%B0)
-- <a name="windowsで同じ実行ファイルを受け入れる"></a>[Windows の配布受入](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E5%9B%B0%E3%81%A3%E3%81%9F%E3%81%A8%E3%81%8D%E3%81%AF#windows%E3%81%A7%E5%90%8C%E3%81%98%E5%AE%9F%E8%A1%8C%E3%83%95%E3%82%A1%E3%82%A4%E3%83%AB%E3%82%92%E5%8F%97%E3%81%91%E5%85%A5%E3%82%8C%E3%82%8B)
+- <a name="windowsで同じ実行ファイルを受け入れる"></a>[Windows の配布用実行ファイルで動作を確認する](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E5%9B%B0%E3%81%A3%E3%81%9F%E3%81%A8%E3%81%8D%E3%81%AF#windows%E3%81%A7%E5%90%8C%E3%81%98%E5%AE%9F%E8%A1%8C%E3%83%95%E3%82%A1%E3%82%A4%E3%83%AB%E3%82%92%E5%8F%97%E3%81%91%E5%85%A5%E3%82%8C%E3%82%8B)
 - <a name="aiに文章を書いてもらうためのskillを入れる"></a>[Skill の導入](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/Codex%E3%81%A8Claude-Code%E3%81%A7%E6%9B%B8%E3%81%8F#ai%E3%81%AB%E6%96%87%E7%AB%A0%E3%82%92%E6%9B%B8%E3%81%84%E3%81%A6%E3%82%82%E3%82%89%E3%81%86%E3%81%9F%E3%82%81%E3%81%AEskill%E3%82%92%E5%85%A5%E3%82%8C%E3%82%8B)
 - <a name="codex-cliで文章を書き直す"></a>[Codex CLI での改稿](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E5%8E%9F%E7%A8%BF%E3%82%92%E6%9B%B8%E3%81%8D%E7%9B%B4%E3%81%99#codex-cli%E3%81%A7%E6%96%87%E7%AB%A0%E3%82%92%E6%9B%B8%E3%81%8D%E7%9B%B4%E3%81%99)
 - <a name="最初の文章を確認する"></a>[最初に使うコマンド](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%81%AF%E3%81%98%E3%82%81%E3%81%AB#%E6%9C%80%E5%88%9D%E3%81%AE%E6%96%87%E7%AB%A0%E3%82%92%E7%A2%BA%E8%AA%8D%E3%81%99%E3%82%8B)
@@ -21,7 +21,7 @@
 - <a name="claude-codeへ登録する"></a>[Claude Code への登録](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#claude-code%E3%81%B8%E7%99%BB%E9%8C%B2%E3%81%99%E3%82%8B)
 - <a name="その他のmcpクライアント"></a>[その他の MCP クライアント](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#%E3%81%9D%E3%81%AE%E4%BB%96%E3%81%AEmcp%E3%82%AF%E3%83%A9%E3%82%A4%E3%82%A2%E3%83%B3%E3%83%88)
 - <a name="利用できる7機能"></a>[MCP のツール一覧](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#%E5%88%A9%E7%94%A8%E3%81%A7%E3%81%8D%E3%82%8B7%E6%A9%9F%E8%83%BD)
-- <a name="両アプリで同じ比較を試す"></a>[両アプリでの比較](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#%E4%B8%A1%E3%82%A2%E3%83%97%E3%83%AA%E3%81%A7%E5%90%8C%E3%81%98%E6%AF%94%E8%BC%83%E3%82%92%E8%A9%A6%E3%81%99)
+- <a name="両アプリで同じ比較を試す"></a>[Codex と Claude Code で同じ比較を試す](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#%E4%B8%A1%E3%82%A2%E3%83%97%E3%83%AA%E3%81%A7%E5%90%8C%E3%81%98%E6%AF%94%E8%BC%83%E3%82%92%E8%A9%A6%E3%81%99)
 - <a name="上限と終了コード"></a>[上限と終了コード](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89%E3%81%A8MCP#%E4%B8%8A%E9%99%90%E3%81%A8%E7%B5%82%E4%BA%86%E3%82%B3%E3%83%BC%E3%83%89)
 - <a name="困ったときは"></a>[困ったときは](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E5%9B%B0%E3%81%A3%E3%81%9F%E3%81%A8%E3%81%8D%E3%81%AF)
 - <a name="ライセンスと関連資料"></a>[スライドとサンプル](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E3%82%B9%E3%83%A9%E3%82%A4%E3%83%89%E3%81%A8%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB)・[評価とデータ](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/%E8%A9%95%E4%BE%A1%E3%81%A8%E3%83%87%E3%83%BC%E3%82%BF)・[GPLv3以降](../LICENSE)
