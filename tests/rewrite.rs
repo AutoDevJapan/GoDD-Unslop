@@ -49,6 +49,31 @@ fn reply_rewrite_protects_references_quotes_and_code() {
 }
 
 #[test]
+fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
+    for (before, after) in [
+        (
+            "実行例です。\n\n    first();\n    second();",
+            "実行例です。\n\nfirst();\nsecond();",
+        ),
+        (
+            "条件と[資料][ref]を確認してください。\n\n[ref]: /handbook",
+            "条件と[資料][ref]を確認してください。\n[ref]: /handbook",
+        ),
+        (
+            "---\nstatus: pending\n---\n\n本文です。",
+            "```yaml\n---\nstatus: pending\n---\n```\n\n本文です。",
+        ),
+        ("## 結果は“保留”", "## 結果は“承認済み”"),
+        ("## 結果は\"保留\"", "## 結果は\"承認済み\""),
+        ("## 結果は<q>保留</q>", "## 結果は<q>承認済み</q>"),
+    ] {
+        let request = json!({"text":before,"question":"結果と必要な手順は？"});
+        assert!(finish(&request, before).is_ok(), "{before}");
+        assert!(finish(&request, after).is_err(), "{before} -> {after}");
+    }
+}
+
+#[test]
 fn reply_question_accepts_a_long_question_and_rejects_blank_or_invalid_input() {
     let question = "質問の条件を満たしてください。".repeat(30);
     assert!(prepare(&json!({"text":"回答","question":question})).is_ok());
