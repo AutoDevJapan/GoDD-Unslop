@@ -150,7 +150,7 @@ fn ascii_apostrophe_candidates(
     text: &str,
     prose: &[Range<usize>],
     urls: &[Range<usize>],
-) -> Vec<usize> {
+) -> Vec<(usize, bool)> {
     text.match_indices('\'')
         .filter_map(|(position, _)| {
             let previous = text[..position].chars().next_back();
@@ -165,12 +165,10 @@ fn ascii_apostrophe_candidates(
             let is_url = urls
                 .get(urls.partition_point(|range| range.end <= position))
                 .is_some_and(|range| range.contains(&position));
-            (is_prose
-                && !is_url
-                && !is_contraction
-                && !is_measurement
-                && !is_plural_possessive(text, position, position + 1))
-            .then_some(position)
+            (is_prose && !is_url && !is_contraction).then_some((
+                position,
+                !is_measurement && !is_plural_possessive(text, position, position + 1),
+            ))
         })
         .collect()
 }
@@ -192,6 +190,7 @@ fn quote_ranges_in_prose(
     };
     let mut boundaries = Vec::new();
     let mut apostrophes = Vec::new();
+    let mut possible_openers = Vec::new();
     if scope == QuoteScope::ConsecutiveParagraphs {
         boundaries.extend(
             parser(text)
@@ -213,6 +212,11 @@ fn quote_ranges_in_prose(
         );
         boundaries.sort_unstable();
         apostrophes = ascii_apostrophe_candidates(text, prose, &urls);
+        possible_openers.extend(
+            apostrophes
+                .iter()
+                .filter_map(|&(mark, can_open)| can_open.then_some(mark)),
+        );
     }
     let mut quotes: Vec<Range<usize>> = Vec::new();
     for (event, range) in parser(text).into_offset_iter() {
@@ -290,11 +294,21 @@ fn quote_ranges_in_prose(
                                 .get(boundaries.partition_point(|&boundary| boundary <= at))
                                 .copied()
                                 .unwrap_or(text.len());
-                            let later = apostrophes.partition_point(|&mark| mark < end_of_prose)
-                                - apostrophes.partition_point(|&mark| mark <= at);
-                            // Pairs farther ahead are separate quotations. An
-                            // unmatched delimiter can close this quotation.
-                            if later % 2 == 0 || is_plural_possessive(text, at, end) {
+                            let next_mark = apostrophes
+                                .get(apostrophes.partition_point(|&(mark, _)| mark <= at))
+                                .filter(|&&(mark, _)| mark < end_of_prose);
+                            let later_openers = possible_openers
+                                .partition_point(|&mark| mark < end_of_prose)
+                                - possible_openers.partition_point(|&mark| mark <= at);
+                            let can_close = next_mark.is_some_and(|&(mark, open)| {
+                                !open
+                                    && text[..mark].chars().next_back().is_some_and(|ch| {
+                                        ch.is_ascii_digit() || ('０'..='９').contains(&ch)
+                                    })
+                            });
+                            if (later_openers % 2 == 0 && !can_close)
+                                || is_plural_possessive(text, at, end)
+                            {
                                 continue;
                             }
                         }
@@ -325,6 +339,22 @@ fn quote_ranges_in_prose(
                         '’' if use_typographic_quotes => (5, false),
                         _ => continue,
                     };
+                    if scope == QuoteScope::ConsecutiveParagraphs
+                        && c == '\''
+                        && !opening
+                        && is_plural_possessive(text, at, end)
+                        && possible_openers
+                            .get(possible_openers.partition_point(|&mark| mark <= at))
+                            .is_some_and(|&mark| {
+                                let end_of_prose = boundaries
+                                    .get(boundaries.partition_point(|&boundary| boundary <= at))
+                                    .copied()
+                                    .unwrap_or(text.len());
+                                mark < end_of_prose && !text[end..mark].contains(['\r', '\n'])
+                            })
+                    {
+                        continue;
+                    }
                     if opening {
                         open.push((kind, at));
                         open_counts[kind] += 1;
