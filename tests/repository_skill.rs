@@ -8,6 +8,7 @@ use std::{
 const AGENTS: &str = "AGENTS.md";
 const OVERRIDE: &str = "AGENTS.override.md";
 const CLAUDE: &str = ".claude/rules/godd-unslop.md";
+const CLAUDE_STARTUP: &str = ".claude/rules/godd-unslop-always-on.md";
 const COPILOT: &str = ".github/copilot-instructions.md";
 const END: &str = "<!-- godd-unslop:repository:end -->";
 
@@ -206,10 +207,11 @@ fn keeps_front_matter_at_the_top_and_restores_its_original_bytes() {
             .unwrap()
             .starts_with("\u{feff}---\r\ntitle: Rules\r\n---\r\n")
     );
+    assert_eq!(fs::read_to_string(root.join(CLAUDE)).unwrap(), claude);
     assert!(
-        fs::read_to_string(root.join(CLAUDE))
+        fs::read_to_string(root.join(CLAUDE_STARTUP))
             .unwrap()
-            .starts_with(&format!("{claude}\n"))
+            .contains(END)
     );
     assert!(repository_skill::install(&root).unwrap().is_empty());
     repository_skill::uninstall(&root).unwrap();
@@ -223,7 +225,7 @@ fn keeps_front_matter_at_the_top_and_restores_its_original_bytes() {
     repository_skill::uninstall(&root).unwrap();
     assert_eq!(
         fs::read_to_string(root.join(CLAUDE)).unwrap(),
-        format!("{claude}\nNew rules.\n")
+        format!("{claude}New rules.\n")
     );
 }
 
@@ -449,6 +451,31 @@ fn keeps_claude_startup_instructions_in_place() {
 }
 
 #[test]
+fn installs_a_startup_rule_without_altering_existing_path_scoped_rules() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    fs::create_dir_all(root.join(".claude/rules")).unwrap();
+    fs::write(root.join("CLAUDE.md"), "Existing startup instructions.\n").unwrap();
+    let scoped = "---\npaths:\n  - '**/*.rs'\n---\nExisting rules for Rust files.\n";
+    fs::write(root.join(CLAUDE), scoped).unwrap();
+    repository_skill::install(&root).unwrap();
+    assert_eq!(fs::read_to_string(root.join(CLAUDE)).unwrap(), scoped);
+    assert!(
+        fs::read_to_string(root.join(CLAUDE_STARTUP))
+            .unwrap()
+            .starts_with("<!--")
+    );
+    assert!(repository_skill::check(&root).unwrap().is_empty());
+    assert!(
+        repository_skill::uninstall(&root)
+            .unwrap()
+            .contains(&root.join(CLAUDE_STARTUP))
+    );
+    assert_eq!(fs::read_to_string(root.join(CLAUDE)).unwrap(), scoped);
+    assert!(!root.join(CLAUDE_STARTUP).exists());
+}
+
+#[test]
 fn adds_a_short_rule_without_truncating_existing_instructions() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
@@ -497,6 +524,10 @@ fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
     assert!(!root.join(CLAUDE).exists());
 
     fs::write(root.join(".gitignore"), "/docs/\n").unwrap();
+    let error = repository_skill::check(&root).unwrap_err().to_string();
+    assert!(error.contains("32 KiB"), "{error}");
+
+    fs::write(child.join(AGENTS), "x".repeat(11_000)).unwrap();
     let error = repository_skill::check(&root).unwrap_err().to_string();
     assert!(error.contains("32 KiB"), "{error}");
 

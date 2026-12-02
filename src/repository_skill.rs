@@ -15,7 +15,9 @@ struct Target {
     limit: Option<(usize, Error)>,
 }
 
-const TARGETS: [Target; 4] = [
+const CLAUDE_RULE: &str = ".claude/rules/godd-unslop.md";
+const CLAUDE_STARTUP_RULE: &str = ".claude/rules/godd-unslop-always-on.md";
+const TARGETS: [Target; 5] = [
     Target {
         name: "AGENTS.md",
         create_if_missing: true,
@@ -37,8 +39,13 @@ const TARGETS: [Target; 4] = [
         )),
     },
     Target {
-        name: ".claude/rules/godd-unslop.md",
+        name: CLAUDE_RULE,
         create_if_missing: true,
+        limit: None,
+    },
+    Target {
+        name: CLAUDE_STARTUP_RULE,
+        create_if_missing: false,
         limit: None,
     },
     Target {
@@ -338,11 +345,40 @@ struct Change {
 
 fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, InstallError> {
     check_index(root)?;
+    let claude_uses_alternate = matches!(operation, Operation::Install)
+        && claude_rule_has_front_matter(root, CLAUDE_RULE)
+            .map_err(|error| InstallError::at(Path::new(CLAUDE_RULE), error))?;
     let mut plan = Vec::new();
     for target in &TARGETS {
+        if claude_uses_alternate && target.name == CLAUDE_RULE {
+            continue;
+        }
         let path = root.join(target.name);
-        if let Some(change) = plan_change(root, &path, target, operation)
-            .map_err(|error| InstallError::at(Path::new(target.name), error))?
+        let is_alternate = claude_uses_alternate && target.name == CLAUDE_STARTUP_RULE;
+        if is_alternate
+            && claude_rule_has_front_matter(root, CLAUDE_STARTUP_RULE)
+                .map_err(|error| InstallError::at(Path::new(CLAUDE_STARTUP_RULE), error))?
+        {
+            return Err(InstallError::at(
+                Path::new(CLAUDE_STARTUP_RULE),
+                Error(
+                    "このファイルを起動時のルールとして使うには、先頭の設定を別のルールに移してください。",
+                ),
+            ));
+        }
+        let change_operation = if target.name == CLAUDE_STARTUP_RULE && !is_alternate {
+            Operation::Uninstall
+        } else {
+            operation
+        };
+        if let Some(change) = plan_change(
+            root,
+            &path,
+            target,
+            target.create_if_missing || is_alternate,
+            change_operation,
+        )
+        .map_err(|error| InstallError::at(Path::new(target.name), error))?
         {
             plan.push(change);
         }
@@ -351,6 +387,16 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Instal
         check_codex_chain(root, &plan)?;
     }
     Ok(plan)
+}
+
+fn claude_rule_has_front_matter(root: &Path, name: &str) -> Result<bool, Error> {
+    let path = root.join(name);
+    if !check_parent(root, &path)? || metadata(&path)?.is_none() {
+        return Ok(false);
+    }
+    let text = read(&path)?;
+    let body = text.strip_prefix(BOM).unwrap_or(&text);
+    Ok(front_matter_end(body) != 0)
 }
 
 fn check_codex_chain(root: &Path, plan: &[Change]) -> Result<(), InstallError> {
@@ -421,7 +467,7 @@ fn check_codex_chain(root: &Path, plan: &[Change]) -> Result<(), InstallError> {
                 .unwrap_or(0);
             size = size.saturating_add(selected);
         }
-        if before.saturating_add(size) <= CODEX_LIMIT && after.saturating_add(size) > CODEX_LIMIT {
+        if size > 0 && after.saturating_add(size) > CODEX_LIMIT {
             return Err(InstallError::at(relative, CODEX_CHAIN));
         }
     }
@@ -441,6 +487,7 @@ fn plan_change(
     root: &Path,
     path: &Path,
     target: &Target,
+    create_if_missing: bool,
     operation: Operation,
 ) -> Result<Option<Change>, Error> {
     check_worktree_spelling(root, target)?;
@@ -452,7 +499,7 @@ fn plan_change(
     if info.as_ref().is_some_and(|info| !info.is_file()) {
         return Err(READ);
     }
-    if info.is_none() && (!target.create_if_missing || matches!(operation, Operation::Uninstall)) {
+    if info.is_none() && (!create_if_missing || matches!(operation, Operation::Uninstall)) {
         return Ok(None);
     }
     let original = info.as_ref().map(|_| read(path)).transpose()?;
