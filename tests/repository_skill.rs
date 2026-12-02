@@ -1,4 +1,4 @@
-use godd_unslop::{repository_skill, skill};
+use godd_unslop::repository_skill;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -7,7 +7,7 @@ use std::{
 
 const AGENTS: &str = "AGENTS.md";
 const OVERRIDE: &str = "AGENTS.override.md";
-const CLAUDE: &str = "CLAUDE.md";
+const CLAUDE: &str = ".claude/rules/godd-unslop.md";
 const COPILOT: &str = ".github/copilot-instructions.md";
 const END: &str = "<!-- godd-unslop:repository:end -->";
 
@@ -77,7 +77,7 @@ fn cli_can_install_and_uninstall_the_project_instructions() {
 }
 
 #[test]
-fn installs_the_distributed_guidance_in_each_project_file_and_uninstalls_it() {
+fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
     let before = "プロジェクトの規則です。\n";
@@ -85,13 +85,12 @@ fn installs_the_distributed_guidance_in_each_project_file_and_uninstalls_it() {
     let changed = paths(&root, &[AGENTS, OVERRIDE, CLAUDE, COPILOT]);
 
     assert_eq!(repository_skill::install(&root).unwrap(), changed);
-    let skill = skill::CONTENT.replace("\r\n", "\n");
-    let skill_body = skill.split_once("\n---\n").unwrap().1.trim_end();
     for path in &changed {
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("GoDD Unslop"));
         assert!(text.contains("出力前に"));
-        assert!(text.contains(skill_body));
+        assert!(text.contains("Markdownで次の行に"));
+        assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
         assert_eq!(text.matches(END).count(), 1);
     }
     assert!(
@@ -115,6 +114,7 @@ fn preserves_bom_mixed_line_endings_no_final_newline_and_empty_files() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
     fs::create_dir(root.join(".github")).unwrap();
+    fs::create_dir_all(root.join(".claude/rules")).unwrap();
     let contents = [
         (AGENTS, "\u{feff}最初の規則\r\n次の規則\n最後の規則"),
         (OVERRIDE, ""),
@@ -143,6 +143,7 @@ fn preserves_bom_mixed_line_endings_no_final_newline_and_empty_files() {
 fn keeps_front_matter_at_the_top_and_restores_its_original_bytes() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
+    fs::create_dir_all(root.join(".claude/rules")).unwrap();
     let agents = "\u{feff}---\r\ntitle: Rules\r\n---\r\n\r\n# Project rules\r\n";
     let claude = "---\ntitle: Rules\n---";
     fs::write(root.join(AGENTS), agents).unwrap();
@@ -253,14 +254,36 @@ fn install_and_uninstall_do_not_run_while_another_operation_holds_the_lock() {
 }
 
 #[test]
-fn accepts_a_git_file_at_the_worktree_root_without_following_it() {
+fn accepts_a_git_file_at_the_worktree_root() {
     let sandbox = Sandbox::new();
     let root = sandbox.0.join("worktree");
     let gitdir = sandbox.0.join("gitdir");
     fs::create_dir(&root).unwrap();
-    fs::create_dir(&gitdir).unwrap();
-    let gitfile = b"gitdir: ../gitdir\n";
-    fs::write(root.join(".git"), gitfile).unwrap();
+    let mut git = std::process::Command::new("git");
+    git.current_dir(&root)
+        .args(["init", "--quiet", "--template=", "--separate-git-dir"])
+        .arg(&gitdir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x0800_0000);
+    }
+    let init = git.output().unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let gitfile = fs::read(root.join(".git")).unwrap();
+    let git_entries = || {
+        let mut entries: Vec<_> = fs::read_dir(&gitdir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        entries
+    };
+    let original_entries = git_entries();
     let child = root.join("nested");
     fs::create_dir(&child).unwrap();
 
@@ -274,7 +297,7 @@ fn accepts_a_git_file_at_the_worktree_root_without_following_it() {
     );
     repository_skill::uninstall(&root).unwrap();
     assert_eq!(fs::read(root.join(".git")).unwrap(), gitfile);
-    assert!(fs::read_dir(&gitdir).unwrap().next().is_none());
+    assert_eq!(git_entries(), original_entries);
 }
 
 #[test]
@@ -309,7 +332,7 @@ fn validation_of_all_paths_and_markers_precedes_mutation() {
 fn a_directory_in_place_of_an_instruction_file_fails_before_any_changes() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
-    fs::create_dir(root.join(CLAUDE)).unwrap();
+    fs::create_dir_all(root.join(CLAUDE)).unwrap();
     assert!(repository_skill::install(&root).is_err());
     assert!(!root.join(AGENTS).exists());
     assert!(!root.join(".github").exists());
@@ -330,6 +353,132 @@ fn marker_examples_in_a_code_fence_do_not_belong_to_the_installer() {
     assert_eq!(fs::read_to_string(root.join(AGENTS)).unwrap(), rules);
 }
 
+#[test]
+fn block_markers_remain_visible_after_a_user_html_block() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    fs::write(root.join(AGENTS), "# Project rules\n").unwrap();
+    repository_skill::install(&root).unwrap();
+    let existing = fs::read_to_string(root.join(AGENTS)).unwrap();
+    let prefix = "<div>追加のメモ</div>\n";
+    fs::write(root.join(AGENTS), format!("{prefix}{existing}")).unwrap();
+    assert!(repository_skill::install(&root).unwrap().is_empty());
+
+    repository_skill::uninstall(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join(AGENTS)).unwrap(),
+        format!("{prefix}# Project rules\n")
+    );
+}
+
+#[test]
+fn keeps_claude_startup_instructions_in_place() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    fs::write(root.join(AGENTS), "Existing shared rule.\n").unwrap();
+    repository_skill::install(&root).unwrap();
+    assert!(!root.join("CLAUDE.md").exists());
+    assert!(fs::read_to_string(root.join(CLAUDE)).unwrap().contains(END));
+    assert!(
+        fs::read_to_string(root.join(AGENTS))
+            .unwrap()
+            .ends_with("Existing shared rule.\n")
+    );
+
+    let custom = root.join("CLAUDE.md");
+    fs::write(&custom, "Existing Claude rule.\n").unwrap();
+    repository_skill::uninstall(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(custom).unwrap(),
+        "Existing Claude rule.\n"
+    );
+    assert!(!root.join(CLAUDE).exists());
+}
+
+#[test]
+fn adds_a_short_rule_without_truncating_existing_instructions() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let original = format!(
+        "{}\nExisting instruction at the end.\n",
+        "Rule.\n".repeat(3700)
+    );
+    fs::write(root.join(AGENTS), &original).unwrap();
+    repository_skill::install(&root).unwrap();
+    let updated = fs::read_to_string(root.join(AGENTS)).unwrap();
+    assert!(updated.len() < 24_000);
+    assert!(updated.contains("## GoDD Unslop"));
+    assert!(updated.ends_with(&original));
+    repository_skill::uninstall(&root).unwrap();
+
+    let too_long = "x".repeat(24_000);
+    fs::write(root.join(AGENTS), &too_long).unwrap();
+    assert!(
+        repository_skill::install(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("24,000")
+    );
+    assert_eq!(fs::read_to_string(root.join(AGENTS)).unwrap(), too_long);
+    assert!(!root.join(CLAUDE).exists());
+}
+
+#[test]
+fn refuses_a_near_match_for_a_host_instruction_path() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let wrong = root.join("agents.md");
+    fs::write(&wrong, "Existing rules").unwrap();
+    assert!(
+        repository_skill::install(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("大文字")
+    );
+    assert_eq!(fs::read_to_string(wrong).unwrap(), "Existing rules");
+    assert!(!root.join(CLAUDE).exists());
+}
+
+#[test]
+fn refuses_spelling_that_differs_from_a_tracked_instruction_path() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("repo");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(&root).args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--template="]);
+    fs::write(root.join("agents.md"), "Existing instructions").unwrap();
+    git(&["add", "--", "agents.md"]);
+    let intermediate = root.join("instruction-file.move");
+    fs::rename(root.join("agents.md"), &intermediate).unwrap();
+    fs::rename(intermediate, root.join(AGENTS)).unwrap();
+
+    assert!(
+        repository_skill::install(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("大文字")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(AGENTS)).unwrap(),
+        "Existing instructions"
+    );
+    assert!(!root.join(CLAUDE).exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn refuses_an_instruction_file_symlink_even_when_the_destination_is_missing() {
@@ -338,6 +487,7 @@ fn refuses_an_instruction_file_symlink_even_when_the_destination_is_missing() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
     let outside = sandbox.0.join("outside.md");
+    fs::create_dir_all(root.join(".claude/rules")).unwrap();
     symlink(&outside, root.join(CLAUDE)).unwrap();
     assert!(repository_skill::install(&root).is_err());
     assert!(repository_skill::uninstall(&root).is_err());
@@ -416,6 +566,7 @@ fn refuses_a_reparse_point_at_an_instruction_file() {
     fs::write(&rules, "Outside rules").unwrap();
     // A junction needs no Developer Mode and is rejected irrespective of its name.
     let path = root.join(CLAUDE);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     link_directory(&outside, &path);
     let error = repository_skill::install(&root).unwrap_err();
     assert!(error.to_string().contains("リパースポイント"));
@@ -429,6 +580,7 @@ fn retries_install_and_uninstall_after_an_interrupted_replacement() {
 
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
+    fs::create_dir_all(root.join(".claude/rules")).unwrap();
     fs::write(root.join(CLAUDE), "Existing Claude rules.").unwrap();
     let hold_claude = || {
         // Allow reads and writes, but withhold FILE_SHARE_DELETE so replacement fails.
@@ -473,4 +625,168 @@ fn retries_install_and_uninstall_after_an_interrupted_replacement() {
         "Existing Claude rules."
     );
     assert!(!root.join(COPILOT).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn preserves_existing_dacl_and_named_stream_through_install_and_uninstall() {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let agents = root.join(AGENTS);
+    let original = b"# Existing rules\r\n\r\nKeep this.";
+    let stream = agents.with_file_name("AGENTS.md:unslop-test-notes");
+    let notes = b"Notes kept in a separate NTFS stream";
+    fs::write(&agents, original).unwrap();
+    fs::write(&stream, notes).unwrap();
+
+    let icacls = |args: &[&str]| {
+        let output = Command::new("icacls.exe")
+            .current_dir(&root)
+            .arg(AGENTS)
+            .args(args)
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    // Keep the inherited permissions as explicit entries and give the
+    // well-known Anonymous Logon SID a separate deny entry.
+    icacls(&["/inheritancelevel:d", "/deny", "*S-1-5-7:(RD)"]);
+    let get_acl = |name: &str| {
+        let path = sandbox.0.join(name);
+        icacls(&["/save", &normal_windows_path(&path)]);
+        fs::read(path).unwrap()
+    };
+
+    let original_acl = get_acl("original.acl");
+    repository_skill::install(&root).unwrap();
+    assert!(fs::read_to_string(&agents).unwrap().contains(END));
+    assert_eq!(get_acl("installed.acl"), original_acl);
+    assert_eq!(fs::read(&stream).unwrap(), notes);
+
+    repository_skill::uninstall(&root).unwrap();
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(get_acl("uninstalled.acl"), original_acl);
+    assert_eq!(fs::read(&stream).unwrap(), notes);
+}
+
+#[cfg(windows)]
+#[test]
+fn recovers_original_after_windows_replacement_stops_between_renames() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let agents = root.join(AGENTS);
+    let original = b"# Original project rules\r\n";
+    fs::write(&agents, original).unwrap();
+    let stage = unfinished_stage(&root.join(".git"), "1");
+    // The old file has moved to the backup name in the documented
+    // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 state.
+    fs::rename(&agents, stage.join("original")).unwrap();
+    let backup_stream = stage.join("original:unslop-test-notes");
+    fs::write(backup_stream, b"Original notes").unwrap();
+
+    // If the editor has already created a new file, preserve both versions.
+    fs::write(&agents, b"New editor content").unwrap();
+    assert!(repository_skill::uninstall(&root).is_err());
+    assert_eq!(fs::read(&agents).unwrap(), b"New editor content");
+    assert_eq!(fs::read(stage.join("original")).unwrap(), original);
+    fs::remove_file(&agents).unwrap();
+
+    assert!(repository_skill::uninstall(&root).unwrap().is_empty());
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(
+        fs::read(root.join("AGENTS.md:unslop-test-notes")).unwrap(),
+        b"Original notes"
+    );
+    assert!(!stage.exists());
+}
+
+#[test]
+fn recovers_staging_in_real_clone_and_linked_worktree_without_touching_user_files() {
+    let sandbox = Sandbox::new();
+    let upstream = sandbox.repo();
+    git(&upstream, &["init", "-q", "."]);
+    git(
+        &upstream,
+        &[
+            "-c",
+            "user.name=Unslop test",
+            "-c",
+            "user.email=unslop-test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--no-verify",
+            "-m",
+            "Initial commit",
+        ],
+    );
+    git(
+        &sandbox.0,
+        &["clone", "--quiet", "--local", "repo", "clone"],
+    );
+    let clone = sandbox.0.join("clone");
+    git(
+        &clone,
+        &["worktree", "add", "--quiet", "--detach", "../linked"],
+    );
+    let linked = sandbox.0.join("linked");
+
+    for root in [&clone, &linked] {
+        let gitdir = git(root, &["rev-parse", "--absolute-git-dir"]);
+        let gitdir = PathBuf::from(gitdir.trim());
+        let original = b"# Existing project rules\r\n";
+        fs::write(root.join(AGENTS), original).unwrap();
+
+        let left_by_user = root.join(".godd-unslop-12345-2.tmp");
+        fs::write(&left_by_user, b"User-created notes").unwrap();
+        let unmarked = gitdir.join("godd-unslop-stage-12345-3");
+        fs::create_dir(&unmarked).unwrap();
+        fs::write(unmarked.join("replacement"), b"User-created file").unwrap();
+        let stage = unfinished_stage(&gitdir, "4");
+
+        let untracked = git(root, &["status", "--short", "--untracked-files=all"]);
+        assert_eq!(
+            untracked.lines().collect::<Vec<_>>(),
+            ["?? .godd-unslop-12345-2.tmp", "?? AGENTS.md"]
+        );
+
+        assert!(repository_skill::uninstall(root).unwrap().is_empty());
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&left_by_user).unwrap(), b"User-created notes");
+        assert_eq!(
+            fs::read(unmarked.join("replacement")).unwrap(),
+            b"User-created file"
+        );
+
+        repository_skill::install(root).unwrap();
+        assert!(root.join(".claude/rules").is_dir());
+        repository_skill::uninstall(root).unwrap();
+        assert_eq!(fs::read(root.join(AGENTS)).unwrap(), original);
+    }
+}
+
+fn unfinished_stage(gitdir: &Path, sequence: &str) -> PathBuf {
+    let directory = gitdir.join(format!("godd-unslop-stage-12345-{sequence}"));
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("target-v1"), b"AGENTS.md\n").unwrap();
+    fs::write(directory.join("replacement"), b"Unfinished replacement").unwrap();
+    directory
+}
+
+fn git(directory: &Path, args: &[&str]) -> String {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(directory).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
 }
