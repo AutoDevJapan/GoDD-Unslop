@@ -21,6 +21,9 @@ rmcp = { version = "3.1.4", features = ["transport-io"], optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"], optional = true }
 rusqlite = { version = "0.39", features = ["bundled"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 [[bin]]
 name = "godd-unslop"
 path = "src/main.rs"
