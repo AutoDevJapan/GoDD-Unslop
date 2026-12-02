@@ -1,4 +1,5 @@
 //! Practical Japanese writing feedback. Rules are review prompts, not authorship tests.
+mod format;
 pub mod relationships;
 pub mod repository_skill;
 pub mod rewrite;
@@ -6,12 +7,15 @@ pub mod rpc;
 pub mod skill;
 pub mod style;
 
+pub use format::format_prose;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range, sync::OnceLock};
 
 pub const MAX_TEXT_BYTES: usize = 128 * 1024;
+pub const MAX_FORMAT_BYTES: usize = format::MAX_FORMAT_BYTES;
 const MAX_FINDINGS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,9 +95,38 @@ fn quote_ranges_with_ascii(
     prose: &[Range<usize>],
     include_ascii: bool,
 ) -> Vec<Range<usize>> {
+    quote_ranges_in_prose(text, prose, include_ascii, false)
+}
+
+static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)&(?:ldquo|rdquo|lsquo|rsquo|quot|#0*(?:8220|8221|8216|8217|34)|#x0*(?:201c|201d|2018|2019|22));")
+        .expect("constant quote entities pattern")
+});
+
+fn quote_entity(source: &str) -> char {
+    let entity = source.to_ascii_lowercase();
+    let name = entity[1..entity.len() - 1]
+        .trim_start_matches('#')
+        .trim_start_matches('x')
+        .trim_start_matches('0');
+    match name {
+        "ldquo" | "8220" | "201c" => '“',
+        "rdquo" | "8221" | "201d" => '”',
+        "lsquo" | "8216" | "2018" => '‘',
+        "rsquo" | "8217" | "2019" => '’',
+        _ => '"',
+    }
+}
+
+fn quote_ranges_in_prose(
+    text: &str,
+    prose: &[Range<usize>],
+    include_ascii: bool,
+    across_paragraphs: bool,
+) -> Vec<Range<usize>> {
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut open = Vec::new();
-    let mut open_counts = [0usize; 4];
+    let mut open_counts = [0usize; 6];
     let urls: Vec<_> = if include_ascii {
         url_re().find_iter(text).map(|m| m.range()).collect()
     } else {
@@ -120,17 +153,18 @@ fn quote_ranges_with_ascii(
                 | TagEnd::BlockQuote(_)
                 | TagEnd::MetadataBlock(_)
                 | TagEnd::HtmlBlock,
-            ) => {
+            ) if !across_paragraphs => {
                 open.clear();
                 open_counts.fill(0);
             }
             // CommonMark does not treat every Unicode whitespace-only line
             // as a paragraph boundary; keep the same blank-line rule here.
             Event::SoftBreak | Event::HardBreak
-                if text[range.end..]
-                    .split(['\r', '\n'])
-                    .next()
-                    .is_some_and(|s| s.trim().is_empty()) =>
+                if !across_paragraphs
+                    && text[range.end..]
+                        .split(['\r', '\n'])
+                        .next()
+                        .is_some_and(|s| s.trim().is_empty()) =>
             {
                 open.clear();
                 open_counts.fill(0);
@@ -142,21 +176,34 @@ fn quote_ranges_with_ascii(
                 }
                 // Only prose delimiters form quotes. Inline code, links and
                 // headings may contain bracket examples without opening one.
-                for (offset, c) in text[range.clone()].char_indices() {
+                let source = &text[range.clone()];
+                let entity = across_paragraphs
+                    .then(|| ENTITY_QUOTE.find(source))
+                    .flatten()
+                    .filter(|item| item.start() == 0 && item.end() == source.len());
+                let quoted = entity.map(|item| quote_entity(item.as_str()));
+                for (offset, c) in
+                    source
+                        .char_indices()
+                        .take(if quoted.is_some() { 1 } else { usize::MAX })
+                {
                     let at = range.start + offset;
+                    let c = quoted.unwrap_or(c);
+                    let end = at + entity.map_or(c.len_utf8(), |item| item.len());
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
                     }
-                    if c == '\''
-                        && text[..at]
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_alphanumeric)
-                        && text[at + 1..]
-                            .chars()
-                            .next()
-                            .is_some_and(char::is_alphanumeric)
+                    let word_character = |ch: char| {
+                        if across_paragraphs {
+                            ch.is_ascii_alphanumeric()
+                        } else {
+                            ch.is_alphanumeric()
+                        }
+                    };
+                    if matches!(c, '\'' | '’')
+                        && text[..at].chars().next_back().is_some_and(word_character)
+                        && text[end..].chars().next().is_some_and(word_character)
                     {
                         continue;
                     }
@@ -167,6 +214,10 @@ fn quote_ranges_with_ascii(
                         '』' => (1, false),
                         '"' if include_ascii => (2, open_counts[2] == 0),
                         '\'' if include_ascii => (3, open_counts[3] == 0),
+                        '“' if across_paragraphs => (4, true),
+                        '”' if across_paragraphs => (4, false),
+                        '‘' if across_paragraphs => (5, true),
+                        '’' if across_paragraphs => (5, false),
                         _ => continue,
                     };
                     if opening {
@@ -183,7 +234,7 @@ fn quote_ranges_with_ascii(
                         while quotes.last().is_some_and(|q| q.start >= start) {
                             quotes.pop();
                         }
-                        quotes.push(start..at + c.len_utf8());
+                        quotes.push(start..end);
                     }
                 }
             }
@@ -282,16 +333,18 @@ fn visible_with_breaks(text: &str, count_line_breaks: bool) -> String {
     }
     output
 }
-fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
-    a.start < b.end && b.start < a.end
-}
 /// Remove protected islands before rule matching rather than discarding a whole finding.
 fn editable_ranges(ranges: Vec<Range<usize>>, protected: &mut [Range<usize>]) -> Vec<Range<usize>> {
     protected.sort_by_key(|range| range.start);
+    let mut protected = protected.iter().peekable();
     let mut editable = Vec::new();
     for range in ranges {
         let mut cursor = range.start;
-        for island in protected.iter().filter(|island| overlaps(&range, island)) {
+        while let Some(island) = protected.peek().filter(|island| island.start < range.end) {
+            if island.end <= cursor {
+                protected.next();
+                continue;
+            }
             if island.start > cursor {
                 editable.push(cursor..island.start.min(range.end));
             }
@@ -299,6 +352,7 @@ fn editable_ranges(ranges: Vec<Range<usize>>, protected: &mut [Range<usize>]) ->
             if cursor == range.end {
                 break;
             }
+            protected.next();
         }
         if cursor < range.end {
             editable.push(cursor..range.end);
