@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
 };
+
+mod claude_display;
 
 fn read(path: Option<&str>, limit: usize) -> Result<String, String> {
     let mut input: Box<dyn Read> = match path {
@@ -24,8 +26,35 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     let command = args.first().map(String::as_str).unwrap_or("help");
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "godd-unslop --version\ngodd-unslop analyze|plan|features [FILE|-] [--json] [--strict]\ngodd-unslop compare ORIGINAL REWRITE [--json] [--strict]\ngodd-unslop style-learn|style-review [JSON_FILE|-]\ngodd-unslop dispatch [JSON_FILE|-]\ngodd-unslop rewrite [JSON_FILE|-]\ngodd-unslop install-skill SKILLS_ROOT\ngodd-unslop relationship-put [JSON_FILE|-]\ngodd-unslop relationship-get|relationship-delete ID\ngodd-unslop relationship-list\ngodd-unslop rewrite-for|context-for ID [JSON_FILE|-]\ngodd-unslop serve\nファイルを省略すると、標準入力から読み込みます。\nfeaturesで機能の一覧だけを表示する場合は、--catalogを指定してください。\n\n終了コード\n  0  正常に終了しました。\n  1  --strict を指定したときに、指摘または比較の差分がありました。\n  2  入力に誤りがあるか、実行に失敗しました。"
+            "godd-unslop --version\ngodd-unslop format [FILE|-]\ngodd-unslop analyze|plan|features [FILE|-] [--json] [--strict]\ngodd-unslop compare ORIGINAL REWRITE [--json] [--strict]\ngodd-unslop style-learn|style-review [JSON_FILE|-]\ngodd-unslop dispatch [JSON_FILE|-]\ngodd-unslop rewrite [JSON_FILE|-]\ngodd-unslop install-skill SKILLS_ROOT\ngodd-unslop relationship-put [JSON_FILE|-]\ngodd-unslop relationship-get|relationship-delete ID\ngodd-unslop relationship-list\ngodd-unslop rewrite-for|context-for ID [JSON_FILE|-]\ngodd-unslop serve\nファイルを省略すると、標準入力から読み込みます。\nfeaturesで機能の一覧だけを表示する場合は、--catalogを指定してください。\n\n終了コード\n  0  正常に終了しました。\n  1  --strict を指定したときに、指摘または比較の差分がありました。\n  2  入力に誤りがあるか、実行に失敗しました。"
         );
+        return Ok(0);
+    }
+    if command == "format" {
+        if args.len() > 2
+            || args
+                .get(1)
+                .is_some_and(|path| path.starts_with('-') && path != "-")
+        {
+            return Err("formatには文章のファイルか標準入力を指定してください。".into());
+        }
+        let original = read(
+            args.get(1).map(String::as_str),
+            godd_unslop::MAX_FORMAT_BYTES,
+        )?;
+        let formatted = godd_unslop::format_prose(&original).map_err(|e| e.to_string())?;
+        let mut output = io::stdout().lock();
+        output
+            .write_all(formatted.as_bytes())
+            .and_then(|()| output.flush())
+            .map_err(|_| "補正した文章を書き出せません。".to_string())?;
+        return Ok(0);
+    }
+    if command == "claude-display" {
+        if args.len() != 1 {
+            return Err("claude-displayの入力は標準入力で受け取ります。".into());
+        }
+        println!("{}", claude_display::run());
         return Ok(0);
     }
     if command == "install-skill" {
@@ -171,15 +200,21 @@ fn main() -> ExitCode {
     }
     run_application()
 }
-#[tokio::main]
-async fn run_application() -> ExitCode {
+fn run_application() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "serve") {
         if args.len() != 1 {
             eprintln!("serveに引数は付けません。");
             return ExitCode::from(2);
         }
-        return match godd_unslop::rpc::serve().await {
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        else {
+            eprintln!("MCPサーバーを起動できません。");
+            return ExitCode::from(2);
+        };
+        return match runtime.block_on(godd_unslop::rpc::serve()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
