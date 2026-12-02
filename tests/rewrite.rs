@@ -214,6 +214,9 @@ fn prompt_reuses_the_skills_visible_line_and_paragraph_breaks() {
         prompt.contains(&guidance),
         "prompt must embed the Skill's layout section"
     );
+    assert!(guidance.contains("原則として句点「。」のあとで改行する"));
+    assert!(guidance.contains("例外として同じ行に置いてよい"));
+    assert!(prompt.contains("事実や条件を落とさずに要約"));
     let skill = godd_unslop::skill::CONTENT.replace("\r\n", "\n");
     assert!(skill.contains(&guidance));
     let mut html = String::new();
@@ -222,7 +225,7 @@ fn prompt_reuses_the_skills_visible_line_and_paragraph_breaks() {
     // and changing notification settings starts a new paragraph.
     let example = concat!(
         "保存先を変えると、次回から新しいフォルダーに保存されます。<br />\n",
-        "これまでのファイルは元の場所に残ります。</p>\n",
+        "※ これまでのファイルは元の場所に残ります。</p>\n",
         "<p>通知を止めるには、設定画面で「通知」をオフにしてください。</p>",
     );
     assert!(html.contains(example));

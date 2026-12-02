@@ -140,8 +140,12 @@ fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
     for path in &changed {
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("## GoDD Unslop\n\n"));
-        assert!(text.contains("行末にバックスラッシュ"));
-        assert!(text.contains("原文や資料と読み比べ"));
+        assert!(text.contains("原則として句点で改行"));
+        assert!(text.contains("同じ行の方が読みやすければ続けます"));
+        assert!(text.contains("補足は別の行に置き、※も使えます"));
+        assert!(text.contains("行末のバックスラッシュ"));
+        assert!(text.contains("意味を保って要約し、重複を省きます"));
+        assert!(text.contains("原文や資料と照合し"));
         assert!(text.contains("`godd-unslop format`"));
         assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
         assert_eq!(text.matches(END).count(), 1);
@@ -533,14 +537,23 @@ fn adds_a_short_rule_without_truncating_existing_instructions() {
     assert!(updated.ends_with(&original));
     repository_skill::uninstall(&root).unwrap();
 
-    // The previous guidance fit alongside an LF file of this size.
-    let legacy_limit = "x".repeat(22_581) + "\n";
-    fs::write(root.join(AGENTS), &legacy_limit).unwrap();
-    repository_skill::install(&root).unwrap();
-    let updated = fs::read_to_string(root.join(AGENTS)).unwrap();
-    assert!(updated.len() <= 24_000);
-    assert!(updated.ends_with(&legacy_limit));
-    repository_skill::uninstall(&root).unwrap();
+    // UTF-8 bytes added by 47a32a9 to an existing AGENTS.md,
+    // including both markers and the final line ending.
+    for (eol, old_added_bytes) in [("\n", 1_383), ("\r\n", 1_398)] {
+        let original = "x".repeat(24_000 - old_added_bytes - eol.len()) + eol;
+        fs::write(root.join(AGENTS), &original).unwrap();
+        repository_skill::install(&root).unwrap();
+        let updated = fs::read_to_string(root.join(AGENTS)).unwrap();
+        let added = updated.strip_suffix(&original).unwrap();
+        assert!(
+            added.len() <= old_added_bytes,
+            "{eol:?}: added {} bytes, previously {old_added_bytes}",
+            added.len()
+        );
+        assert!(added.ends_with(&format!("{END}{eol}")));
+        repository_skill::uninstall(&root).unwrap();
+        assert_eq!(fs::read_to_string(root.join(AGENTS)).unwrap(), original);
+    }
 
     let too_long = "x".repeat(24_000);
     fs::write(root.join(AGENTS), &too_long).unwrap();
