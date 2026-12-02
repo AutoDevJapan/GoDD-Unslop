@@ -97,6 +97,26 @@ fn quote_ranges_with_ascii(
     quote_ranges_in_prose(text, prose, include_ascii, false)
 }
 
+static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)&(?:ldquo|rdquo|lsquo|rsquo|quot|#0*(?:8220|8221|8216|8217|34)|#x0*(?:201c|201d|2018|2019|22));")
+        .expect("constant quote entities pattern")
+});
+
+fn quote_entity(source: &str) -> char {
+    let entity = source.to_ascii_lowercase();
+    let name = entity[1..entity.len() - 1]
+        .trim_start_matches('#')
+        .trim_start_matches('x')
+        .trim_start_matches('0');
+    match name {
+        "ldquo" | "8220" | "201c" => '“',
+        "rdquo" | "8221" | "201d" => '”',
+        "lsquo" | "8216" | "2018" => '‘',
+        "rsquo" | "8217" | "2019" => '’',
+        _ => '"',
+    }
+}
+
 fn quote_ranges_in_prose(
     text: &str,
     prose: &[Range<usize>],
@@ -155,8 +175,20 @@ fn quote_ranges_in_prose(
                 }
                 // Only prose delimiters form quotes. Inline code, links and
                 // headings may contain bracket examples without opening one.
-                for (offset, c) in text[range.clone()].char_indices() {
+                let source = &text[range.clone()];
+                let entity = across_paragraphs
+                    .then(|| ENTITY_QUOTE.find(source))
+                    .flatten()
+                    .filter(|item| item.start() == 0 && item.end() == source.len());
+                let quoted = entity.map(|item| quote_entity(item.as_str()));
+                for (offset, c) in
+                    source
+                        .char_indices()
+                        .take(if quoted.is_some() { 1 } else { usize::MAX })
+                {
                     let at = range.start + offset;
+                    let c = quoted.unwrap_or(c);
+                    let end = at + entity.map_or(c.len_utf8(), |item| item.len());
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
@@ -170,10 +202,7 @@ fn quote_ranges_in_prose(
                     };
                     if matches!(c, '\'' | '’')
                         && text[..at].chars().next_back().is_some_and(word_character)
-                        && text[at + c.len_utf8()..]
-                            .chars()
-                            .next()
-                            .is_some_and(word_character)
+                        && text[end..].chars().next().is_some_and(word_character)
                     {
                         continue;
                     }
@@ -204,7 +233,7 @@ fn quote_ranges_in_prose(
                         while quotes.last().is_some_and(|q| q.start >= start) {
                             quotes.pop();
                         }
-                        quotes.push(start..at + c.len_utf8());
+                        quotes.push(start..end);
                     }
                 }
             }

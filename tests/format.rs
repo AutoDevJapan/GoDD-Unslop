@@ -23,6 +23,8 @@ fn preserves_code_quotes_links_and_structured_data() {
         "&ldquo;例は `&rdquo;` です。確認を行いました。&rdquo;",
         "答えは &#8220;確認を行いました。&#8221; でした。",
         "&ldquo;例 <!-- &rdquo; --> 確認を行いました。&rdquo;",
+        "&ldquo;例 &ldquo;引用&rdquo; 確認を行いました。&rdquo;",
+        "“確認を行いました。&rdquo;",
         "<q>例 <!-- </q> --> 確認を行いました。</q>",
         "`確認を行いました`",
         "[確認を行いました](https://example.org/)",
@@ -39,6 +41,7 @@ fn preserves_code_quotes_links_and_structured_data() {
         "- text: 確認を行いました。\n- text: 保存を行いました。",
         "---\n- text: 確認を行いました。\n...\n",
         "--- # 設定\n- text: 確認を行いました。\n...",
+        "%YAML 1.2 # 設定\n---\ntext: 確認を行いました。\n",
         "\"本文\": 確認を行いました。\n件数: 1\n",
         "\"owner \\\"primary\\\"\": 確認を行いました。\n件数: 1\n",
         "1,確認を行いました。",
@@ -87,6 +90,16 @@ fn replaces_only_editable_text_around_inline_code() {
     assert_eq!(
         result,
         "確認しました。`確認を行いました` はコードの例です。"
+    );
+}
+
+#[test]
+fn keeps_patch_bytes_in_a_prose_report() {
+    let patch = "--- a/report.md\r\n+++ b/report.md\r\n@@ -1 +1 @@\r\n-確認を行いました。\r\n+点検を行いました。\r\n";
+    let source = format!("テストを行いました。\r\n\r\n{patch}");
+    assert_eq!(
+        format_prose(&source).unwrap(),
+        format!("テストしました。\r\n\r\n{patch}")
     );
 }
 
