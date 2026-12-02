@@ -74,6 +74,11 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
             "## 画面は24\"\n\n## 結果は\"保留\"",
             "## 画面は24\"\n\n## 結果は\"承認済み\"",
         ),
+        (
+            "## 画面は24\"、結果は\"保留\"",
+            "## 画面は24\"、結果は\"承認済み\"",
+        ),
+        ("結果は\"24\"です。", "結果は\"25\"です。"),
     ] {
         let request = json!({"text":before,"question":"結果と必要な手順は？"});
         assert!(finish(&request, before).is_ok(), "{before}");

@@ -191,6 +191,17 @@ fn quote_ranges_in_prose(
                     let at = range.start + offset;
                     let c = quoted.unwrap_or(c);
                     let end = at + entity.map_or(c.len_utf8(), |item| item.len());
+                    if use_typographic_quotes
+                        && !across_paragraphs
+                        && c == '"'
+                        && open_counts[2] == 0
+                        && text[..at].chars().next_back().is_some_and(|previous| {
+                            previous.is_ascii_digit() || ('０'..='９').contains(&previous)
+                        })
+                    {
+                        // A measurement mark after a number cannot open a quotation.
+                        continue;
+                    }
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
