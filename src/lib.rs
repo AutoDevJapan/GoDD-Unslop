@@ -350,7 +350,13 @@ fn quote_ranges_in_prose(
                                     .get(boundaries.partition_point(|&boundary| boundary <= at))
                                     .copied()
                                     .unwrap_or(text.len());
-                                mark < end_of_prose && !text[end..mark].contains(['\r', '\n'])
+                                mark < end_of_prose
+                                    && !text[end..mark].contains(['\r', '\n'])
+                                    && text[end..mark]
+                                        .trim_start()
+                                        .as_bytes()
+                                        .first()
+                                        .is_some_and(u8::is_ascii_alphanumeric)
                             })
                     {
                         continue;

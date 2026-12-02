@@ -175,6 +175,11 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
             "Windows 10",
         ),
         ("表記は Users' と 'Admins' Guide' です。", "Guide", "Manual"),
+        (
+            "画面は 'Updates' と 'Ready' を表示します。",
+            "Ready",
+            "Pending",
+        ),
         ("Settings'!読み込み中'と表示します。", "読み込み中", "完了"),
         ("styles'!読み込み中'を確認します。", "読み込み中", "完了"),
         ("画面は UI'… don't retry'と表示します。", "retry", "proceed"),
