@@ -194,7 +194,7 @@ fn numeric_order_units_kanji_signs_and_bounds_are_candidates() {
         not_covered["comparison_scope"]
             .as_str()
             .unwrap()
-            .contains("網羅するものではなく")
+            .contains("対象外の数量表現もあります")
     );
 }
 

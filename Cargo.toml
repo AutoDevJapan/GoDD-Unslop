@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
-description = "Japanese writing feedback from practical revision experience"
+description = "Review and revise Japanese prose"
 repository = "https://github.com/AutoDevJapan/GoDD-Unslop"
 publish = false
 

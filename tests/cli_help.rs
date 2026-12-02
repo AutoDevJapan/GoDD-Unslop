@@ -17,7 +17,8 @@ fn help_explains_exit_codes() {
 
     let expected = [
         "  0  正常に終了しました。",
-        "  1  --strict を指定したときに、指摘または比較の差分がありました。",
+        "  1  --strict を付けたときに、指摘があるか原文と改稿に差があります。",
+        "     install-repo --check では、導入や更新が必要です。",
         "  2  入力に誤りがあるか、実行に失敗しました。",
     ];
     for line in expected {

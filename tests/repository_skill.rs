@@ -139,9 +139,10 @@ fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
     assert_eq!(repository_skill::install(&root).unwrap(), changed);
     for path in &changed {
         let text = fs::read_to_string(path).unwrap();
-        assert!(text.contains("GoDD Unslop"));
-        assert!(text.contains("出力前に"));
-        assert!(text.contains("Markdownで次の行に"));
+        assert!(text.contains("## GoDD Unslop\n\n"));
+        assert!(text.contains("行末にバックスラッシュ"));
+        assert!(text.contains("原文や資料と読み比べ"));
+        assert!(text.contains("`godd-unslop format`"));
         assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
         assert_eq!(text.matches(END).count(), 1);
     }
@@ -254,7 +255,8 @@ fn refreshing_a_block_and_removing_it_preserve_later_user_edits() {
     );
     let refreshed = fs::read_to_string(root.join(AGENTS)).unwrap();
     assert!(refreshed.starts_with("追加の前書き\n"));
-    assert!(refreshed.contains("出力前に"));
+    assert!(refreshed.contains("## GoDD Unslop\r\n\r\n"));
+    assert!(refreshed.contains("docs/distribution/godd-unslop-SKILL.md"));
     assert!(!refreshed.contains("Old release guidance"));
     assert!(refreshed.ends_with(&format!("{END}\n編集した規則。")));
 
@@ -531,6 +533,15 @@ fn adds_a_short_rule_without_truncating_existing_instructions() {
     assert!(updated.ends_with(&original));
     repository_skill::uninstall(&root).unwrap();
 
+    // The previous guidance fit alongside an LF file of this size.
+    let legacy_limit = "x".repeat(22_581) + "\n";
+    fs::write(root.join(AGENTS), &legacy_limit).unwrap();
+    repository_skill::install(&root).unwrap();
+    let updated = fs::read_to_string(root.join(AGENTS)).unwrap();
+    assert!(updated.len() <= 24_000);
+    assert!(updated.ends_with(&legacy_limit));
+    repository_skill::uninstall(&root).unwrap();
+
     let too_long = "x".repeat(24_000);
     fs::write(root.join(AGENTS), &too_long).unwrap();
     assert!(
@@ -552,6 +563,7 @@ fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
     fs::create_dir(&child).unwrap();
     let base = "x".repeat(22_500);
     fs::write(root.join(AGENTS), &base).unwrap();
+    assert!(repository_skill::check(&root).is_ok());
     fs::write(child.join(AGENTS), "x".repeat(10_000)).unwrap();
     let error = repository_skill::check(&root).unwrap_err().to_string();
     assert!(

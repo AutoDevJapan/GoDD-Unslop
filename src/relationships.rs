@@ -1,4 +1,5 @@
-//! Private, explicitly selected recipient context. Never transmitted or enumerated by MCP.
+//! Store private recipient settings on this device. CLI commands select a recipient by ID.
+//! Recipient settings may be sent by an explicit rewrite request. MCP exposes no recipient store.
 use crate::Error;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl Relationship {
             || self.source.chars().count() > 200
         {
             return Err(Error(
-                "相手のid・表示名・確認元を確認してください。idは英数字・ハイフン・下線で80文字までです。",
+                "id は半角英数字、ハイフン、下線で1〜80文字にしてください。label に表示名を100文字以内、source に確認元を200文字以内で入力してください。",
             ));
         }
         crate::rewrite::validate_context(Some(&self.context))?;
@@ -54,7 +55,7 @@ impl Relationship {
 
 pub struct Store(Connection);
 fn check_path(path: &Path) -> Result<(), Error> {
-    // A home-directory dotfile repository must not make all app data unusable.
+    // Allow app data under a home directory that Git tracks for dotfiles.
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .and_then(|p| p.canonicalize().ok());
@@ -85,7 +86,7 @@ fn initialize(conn: &Connection, create: bool) -> Result<(), Error> {
         .map_err(|_| Error("関係性DBの種類を確認できません。"))?;
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|_| Error("関係性DBの版を確認できません。"))?;
+        .map_err(|_| Error("関係性DBのバージョンを取得できません。"))?;
     if id == 0 && version == 0 && create {
         let tables: i64 = conn
             .query_row(
@@ -218,7 +219,7 @@ impl Store {
     }
 }
 
-/// Explicit invocation only: inject just one confirmed recipient into one draft.
+/// Add the settings for the selected, confirmed recipient to one rewrite request.
 pub fn apply_recipient(store: &Store, id: &str, request: &Value) -> Result<Value, Error> {
     let relationship = store
         .get(id)?
@@ -266,7 +267,7 @@ pub fn default_path() -> Result<PathBuf, Error> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(Error(
-                "GODD_UNSLOP_DBには非公開フォルダーの絶対パスを指定してください。",
+                "GODD_UNSLOP_DB に、非公開フォルダー内の DB ファイルの絶対パスを指定してください。",
             ));
         }
         return Ok(path);
@@ -280,6 +281,6 @@ pub fn default_path() -> Result<PathBuf, Error> {
     };
     base.map(|p| PathBuf::from(p).join("godd-unslop/relationships.sqlite3"))
         .ok_or(Error(
-            "関係性DBの保存先を決められません。GODD_UNSLOP_DBを指定してください。",
+            "関係性DBの保存先を決められません。GODD_UNSLOP_DB に DB ファイルの絶対パスを指定してください。",
         ))
 }
