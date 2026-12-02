@@ -165,6 +165,21 @@ fn starts_attached_quotation(tail: &str) -> bool {
     ATTACHED_QUOTATION.is_match(tail)
 }
 
+fn japanese_quote_suffix(tail: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "と",
+        "です",
+        "でした",
+        "である",
+        "であった",
+        "を",
+        "が",
+        "に",
+        "の",
+    ];
+    SUFFIXES.iter().any(|suffix| tail.starts_with(suffix))
+}
+
 struct AsciiQuoteMark {
     position: usize,
     end: usize,
@@ -188,6 +203,7 @@ fn ascii_quote_mark(
         after
     };
     let next = tail.chars().next();
+    let japanese_suffix = japanese_quote_suffix(tail);
     let measurement = follows_number(before);
     let internal = delimiter == '\''
         && previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
@@ -252,7 +268,9 @@ fn ascii_quote_mark(
         Some(0)
     };
     let closing_score = if previous.is_none_or(char::is_whitespace) {
-        if next.is_some_and(char::is_alphanumeric) {
+        if japanese_suffix {
+            5
+        } else if next.is_some_and(char::is_alphanumeric) {
             -6
         } else {
             1
@@ -262,15 +280,7 @@ fn ascii_quote_mark(
     } else if measurement {
         2
     } else if delimiter == '"' && !next_boundary {
-        if after_word
-            || ["と", "です", "を", "が", "に", "の"]
-                .iter()
-                .any(|suffix| tail.starts_with(suffix))
-        {
-            2
-        } else {
-            -2
-        }
+        if after_word || japanese_suffix { 2 } else { -2 }
     } else if after_possessive && next_boundary {
         0
     } else if after_word {
