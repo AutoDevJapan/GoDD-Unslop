@@ -125,6 +125,51 @@ fn quote_entity(source: &str) -> char {
     }
 }
 
+fn quote_block_boundary(event: &Event<'_>) -> bool {
+    matches!(
+        event,
+        Event::Start(
+            Tag::Item
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::BlockQuote(_)
+                | Tag::MetadataBlock(_)
+                | Tag::HtmlBlock
+        ) | Event::End(
+            TagEnd::Item
+                | TagEnd::Heading(_)
+                | TagEnd::CodeBlock
+                | TagEnd::BlockQuote(_)
+                | TagEnd::MetadataBlock(_)
+                | TagEnd::HtmlBlock
+        )
+    )
+}
+
+fn ascii_apostrophe_candidates(
+    text: &str,
+    prose: &[Range<usize>],
+    urls: &[Range<usize>],
+) -> Vec<usize> {
+    text.match_indices('\'')
+        .filter_map(|(position, _)| {
+            let previous = text[..position].chars().next_back();
+            let next = text[position + 1..].chars().next();
+            let is_contraction = previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
+                && next.is_some_and(|ch| ch.is_ascii_alphanumeric());
+            let is_measurement =
+                previous.is_some_and(|ch| ch.is_ascii_digit() || ('０'..='９').contains(&ch));
+            let is_prose = prose
+                .get(prose.partition_point(|range| range.end <= position))
+                .is_some_and(|range| range.contains(&position));
+            let is_url = urls
+                .get(urls.partition_point(|range| range.end <= position))
+                .is_some_and(|range| range.contains(&position));
+            (is_prose && !is_url && !is_contraction && !is_measurement).then_some(position)
+        })
+        .collect()
+}
+
 fn quote_ranges_in_prose(
     text: &str,
     prose: &[Range<usize>],
@@ -140,26 +185,35 @@ fn quote_ranges_in_prose(
     } else {
         Vec::new()
     };
+    let mut boundaries = Vec::new();
+    let mut apostrophes = Vec::new();
+    if scope == QuoteScope::ConsecutiveParagraphs {
+        boundaries.extend(
+            parser(text)
+                .into_offset_iter()
+                .filter_map(|(event, range)| {
+                    if quote_block_boundary(&event) || matches!(event, Event::Rule) {
+                        Some(
+                            prefix
+                                + if matches!(event, Event::End(_)) {
+                                    range.end
+                                } else {
+                                    range.start
+                                },
+                        )
+                    } else {
+                        None
+                    }
+                }),
+        );
+        boundaries.sort_unstable();
+        apostrophes = ascii_apostrophe_candidates(text, prose, &urls);
+    }
     let mut quotes: Vec<Range<usize>> = Vec::new();
     for (event, range) in parser(text).into_offset_iter() {
         let range = range.start + prefix..range.end + prefix;
         match event {
-            Event::Start(
-                Tag::Item
-                | Tag::Heading { .. }
-                | Tag::CodeBlock(_)
-                | Tag::BlockQuote(_)
-                | Tag::MetadataBlock(_)
-                | Tag::HtmlBlock,
-            )
-            | Event::End(
-                TagEnd::Item
-                | TagEnd::Heading(_)
-                | TagEnd::CodeBlock
-                | TagEnd::BlockQuote(_)
-                | TagEnd::MetadataBlock(_)
-                | TagEnd::HtmlBlock,
-            ) if scope != QuoteScope::Document => {
+            boundary if scope != QuoteScope::Document && quote_block_boundary(&boundary) => {
                 open.clear();
                 open_counts.fill(0);
             }
@@ -224,12 +278,20 @@ fn quote_ranges_in_prose(
                         }
                         if c == '\''
                             && open_counts[3] == 0
-                            && (matches!(&text.as_bytes()[..at], [.., letter, b's'] if letter.is_ascii_alphabetic())
-                                || (previous == Some('S')
-                                    && text[end..].chars().next().is_none_or(char::is_whitespace)))
+                            && previous.is_some_and(|ch| ch.is_ascii_alphabetic())
                             && ends_possessive(text, range.end, end)
                         {
-                            continue;
+                            let end_of_prose = boundaries
+                                .get(boundaries.partition_point(|&boundary| boundary <= at))
+                                .copied()
+                                .unwrap_or(text.len());
+                            let later = apostrophes.partition_point(|&mark| mark < end_of_prose)
+                                - apostrophes.partition_point(|&mark| mark <= at);
+                            // Pairs farther ahead are separate quotations. An
+                            // unmatched delimiter can close this quotation.
+                            if later % 2 == 0 {
+                                continue;
+                            }
                         }
                     }
                     let word_character = |ch: char| {

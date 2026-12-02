@@ -157,6 +157,9 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
         ("BGM\"春の海\"を流します。", "春の海", "夏の海"),
         ("CSS'!important'を調べます。", "important", "default"),
         ("JS'!important'を調べます。", "important", "default"),
+        ("Windows'… 読み込み中'と表示します。", "読み込み中", "完了"),
+        ("Settings'!読み込み中'と表示します。", "読み込み中", "完了"),
+        ("styles'!読み込み中'を確認します。", "読み込み中", "完了"),
         ("画面は UI'… don't retry'と表示します。", "retry", "proceed"),
         (
             "画面は UI'… 読み込み中'と表示します。",
