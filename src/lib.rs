@@ -211,26 +211,22 @@ fn quote_ranges_in_prose(
                     }
                     if scope == QuoteScope::ConsecutiveParagraphs {
                         let previous = text[..at].chars().next_back();
-                        let next = text[end..].chars().next();
                         let follows_number = previous.is_some_and(|prev| {
                             prev.is_ascii_digit() || ('０'..='９').contains(&prev)
                         });
-                        let ambiguous_opening = match c {
+                        let measurement = match c {
                             '"' => open_counts[2] == 0 && follows_number,
-                            '\'' => {
-                                open_counts[3] == 0
-                                    && (follows_number
-                                        || (previous
-                                            .is_some_and(|prev| prev.is_ascii_alphabetic())
-                                            && next.is_none_or(|next| {
-                                                next.is_whitespace()
-                                                    || ".,!?;:。、，．！？".contains(next)
-                                            })))
-                            }
+                            '\'' => open_counts[3] == 0 && follows_number,
                             _ => false,
                         };
-                        // Feet, inches, and English possessives cannot open quotes.
-                        if ambiguous_opening {
+                        if measurement {
+                            continue;
+                        }
+                        if c == '\''
+                            && open_counts[3] == 0
+                            && previous.is_some_and(|prev| prev.is_ascii_alphabetic())
+                            && ends_possessive(text, range.end, end)
+                        {
                             continue;
                         }
                     }
@@ -283,6 +279,23 @@ fn quote_ranges_in_prose(
     }
     quotes
 }
+
+fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
+    let following = &text[offset..];
+    // Closing emphasis can immediately follow a possessive, as in **Users'**.
+    let following = if offset == text_end {
+        following.trim_start_matches(['*', '_'])
+    } else {
+        following
+    };
+    let mut following = following.chars();
+    following.next().is_none_or(|next| {
+        next.is_whitespace()
+            || matches!(next, '、' | '。' | '，' | '．')
+            || (next.is_ascii_punctuation() && following.next().is_none_or(char::is_whitespace))
+    })
+}
+
 fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(
         text.strip_prefix('\u{feff}').unwrap_or(text),
