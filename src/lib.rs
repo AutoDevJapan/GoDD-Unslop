@@ -1,6 +1,7 @@
 //! Practical Japanese writing feedback. Rules are review prompts, not authorship tests.
 mod format;
 pub mod relationships;
+pub mod repository_skill;
 pub mod rewrite;
 pub mod rpc;
 pub mod skill;
