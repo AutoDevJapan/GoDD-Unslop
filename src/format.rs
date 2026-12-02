@@ -144,8 +144,8 @@ fn structured(text: &str) -> bool {
         .any(|delimiter| delimited_records(text, delimiter))
 }
 
-/// Apply small, repeatable edits to editable prose before displaying or delivering it.
-/// Keep source bytes outside the matched phrases, including Markdown and line endings.
+/// Apply the wording rules to prose before display or delivery. Copy every byte
+/// outside a replacement, including Markdown markup and line endings.
 pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
     if text.len() > MAX_FORMAT_BYTES {
         return Err(Error("補正する文章はUTF-8で2MiBまでです。"));
@@ -183,7 +183,7 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
                 .trim_end_matches([' ', '\t']);
             let prefix = raw_prefix.trim_end();
             if action == "設定の確認" {
-                // Move the object marker only where this is a separate clause.
+                // Change the object marker only at the start of a sentence or paragraph.
                 return if prefix.ends_with(['。', '！', '？'])
                     || prefix.is_empty()
                     || raw_prefix.ends_with("\n\n")

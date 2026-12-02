@@ -27,7 +27,8 @@ fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
         cbData: 0,
         pbData: null_mut(),
     };
-    // The calls read the input blob and allocate the output with LocalAlloc.
+    // SAFETY: The input bytes stay alive through the Windows call. On success,
+    // the returned buffer is read before it is freed with LocalFree.
     unsafe {
         let result = if protect {
             CryptProtectData(

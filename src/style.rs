@@ -1,4 +1,4 @@
-//! Explicit, local correction memory; no semantic or tone inference.
+//! Record and review layout and punctuation changes from user-supplied examples.
 use crate::{Error, check};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,7 +44,9 @@ fn profile(v: Option<&Value>) -> Result<StyleProfile, Error> {
                     .filter(|c| c.is_alphanumeric())
                     .collect::<String>()
         {
-            return Err(Error("学習条件に合わない修正です。"));
+            return Err(Error(
+                "文体設定に学習できない修正が含まれています。style-learn が返した profile を指定してください。",
+            ));
         }
         if r.kind != kind(&r.before, &r.after) {
             return Err(Error("修正前後の文章とkindの値が一致していません。"));
@@ -94,7 +96,7 @@ fn eligible(s: &str) -> bool {
         .all(|(i, c)| c.is_whitespace() || covered[i])
         && !s.contains(['「', '」', '『', '』', '"', '\''])
 }
-/// Import an existing profile explicitly and append explicit corrections.
+/// Add corrections from the supplied examples to a new or existing profile.
 pub fn learn(input: &Value) -> Result<Value, Error> {
     let mut p = profile(input.get("profile"))?;
     let examples = input
@@ -145,10 +147,10 @@ pub fn learn(input: &Value) -> Result<Value, Error> {
     }
     profile(Some(&json!(p)))?;
     Ok(
-        json!({"profile":p,"ignored_examples":ignored,"interpretation":"指定された修正例から、改行位置や空行の間隔、句読点の変更を学びます。\n意味や敬語は推定しないため、引き継ぐ場合は返されたprofileを保存してください。"}),
+        json!({"profile":p,"ignored_examples":ignored,"interpretation":"指定された修正例から改行の位置、空行の数、句読点の変更を学びます。意味や敬語の使い方は推定しません。\n次の原稿の点検にも使う場合は、返された profile を保存し、style-review に渡してください。"}),
     )
 }
-/// Inspect exact learned forms without modifying source or protected Markdown.
+/// Compare prose with the saved layout and punctuation examples and return suggestions.
 pub fn review(input: &Value) -> Result<Value, Error> {
     let text = input
         .get("text")
@@ -187,11 +189,11 @@ pub fn review(input: &Value) -> Result<Value, Error> {
                 .filter(|x| x.before == r.before && x.kind != "layout")
                 .map(|x| x.after.clone())
                 .collect();
-            findings.push(json!({"choices":choices,"kind":if choices.len()>1 {"explicit_wording_conflict"} else {r.kind.as_str()},"start":crate::locate(text,start),"end":crate::locate(text,end),"suggestion":if choices.len()==1 {Some(r.after.as_str())} else {None},"basis":"明示修正の原文との完全一致です。"}));
+            findings.push(json!({"choices":choices,"kind":if choices.len()>1 {"explicit_wording_conflict"} else {r.kind.as_str()},"start":crate::locate(text,start),"end":crate::locate(text,end),"suggestion":if choices.len()==1 {Some(r.after.as_str())} else {None},"basis":"指摘箇所が修正例の before と完全に一致しています。"}));
         }
     }
     Ok(
-        json!({"findings":findings,"findings_limited":limited,"interpretation":"改行位置と空行による距離を分けて照合し、句読点の変更は修正前の文章と一致する場合に候補を示します。\n意味を解析するものではなく、原文も変更しません。"}),
+        json!({"findings":findings,"findings_limited":limited,"interpretation":"改行の位置と空行の数を照合します。句読点の変更は、本文が修正前の例と一致する箇所に候補を示します。\n照合の対象は表記です。原文を保ったまま候補を返します。"}),
     )
 }
 fn layout_findings(text: &str, p: &StyleProfile) -> (Vec<Value>, bool) {
