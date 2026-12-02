@@ -165,7 +165,12 @@ fn ascii_apostrophe_candidates(
             let is_url = urls
                 .get(urls.partition_point(|range| range.end <= position))
                 .is_some_and(|range| range.contains(&position));
-            (is_prose && !is_url && !is_contraction && !is_measurement).then_some(position)
+            (is_prose
+                && !is_url
+                && !is_contraction
+                && !is_measurement
+                && !is_plural_possessive(text, position, position + 1))
+            .then_some(position)
         })
         .collect()
 }
@@ -289,7 +294,7 @@ fn quote_ranges_in_prose(
                                 - apostrophes.partition_point(|&mark| mark <= at);
                             // Pairs farther ahead are separate quotations. An
                             // unmatched delimiter can close this quotation.
-                            if later % 2 == 0 {
+                            if later % 2 == 0 || is_plural_possessive(text, at, end) {
                                 continue;
                             }
                         }
@@ -360,6 +365,14 @@ fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
         .chars()
         .next()
         .is_none_or(|next| next.is_whitespace() || PUNCTUATION.is_match(following))
+}
+
+fn is_plural_possessive(text: &str, mark: usize, after: usize) -> bool {
+    matches!(&text.as_bytes()[..mark], [.., letter, b's' | b'S'] if letter.is_ascii_alphabetic())
+        && text[after..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '*' | '_'))
 }
 
 fn parser(text: &str) -> Parser<'_> {

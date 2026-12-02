@@ -116,6 +116,7 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
         "表記は Users'؛",
         "表記は Users'…",
         "Users' Guide、棚は6'です。",
+        "参照先は Users' Guide と Developers' Guide です。",
         "棚は6'です。",
         "棚は６'です。",
     ] {
