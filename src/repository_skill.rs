@@ -382,7 +382,6 @@ fn check_codex_chain(root: &Path, plan: &[Change]) -> Result<(), InstallError> {
             "-z",
             "--cached",
             "--others",
-            "--exclude-standard",
             "--",
             ":(glob)**/AGENTS.md",
             ":(glob)**/AGENTS.override.md",

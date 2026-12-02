@@ -494,6 +494,10 @@ fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
     assert_eq!(fs::read_to_string(root.join(AGENTS)).unwrap(), base);
     assert!(!root.join(CLAUDE).exists());
 
+    fs::write(root.join(".gitignore"), "/docs/\n").unwrap();
+    let error = repository_skill::check(&root).unwrap_err().to_string();
+    assert!(error.contains("32 KiB"), "{error}");
+
     fs::write(child.join(OVERRIDE), "Use this instead").unwrap();
     repository_skill::install(&root).unwrap();
     assert!(
