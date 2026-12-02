@@ -178,7 +178,10 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
             } else {
                 "します"
             };
-            let raw_prefix = text[..range.start + matched.start()]
+            let before_match = &text[..range.start + matched.start()];
+            let raw_prefix = before_match
+                .strip_prefix('\u{feff}')
+                .unwrap_or(before_match)
                 .trim_end_matches(['*', '_', '~'])
                 .trim_end_matches([' ', '\t']);
             let prefix = raw_prefix.trim_end();
