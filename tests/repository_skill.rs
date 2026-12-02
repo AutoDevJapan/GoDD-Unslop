@@ -144,7 +144,7 @@ fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
         assert!(text.contains("同じ行の方が読みやすければ続けます"));
         assert!(text.contains("補足は別の行に置き、※も使えます"));
         assert!(text.contains("行末のバックスラッシュ"));
-        assert!(text.contains("意味を保って要約し、重複を省きます"));
+        assert!(text.contains("冗長なら意味を保って要約できます"));
         assert!(text.contains("原文や資料と照合し"));
         assert!(text.contains("`godd-unslop format`"));
         assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
