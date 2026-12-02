@@ -140,7 +140,7 @@ fn installs_the_writing_guidance_in_each_project_file_and_uninstalls_it() {
     for path in &changed {
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("## GoDD Unslop\n\n"));
-        assert!(text.contains("行の末尾にバックスラッシュ"));
+        assert!(text.contains("行末にバックスラッシュ"));
         assert!(text.contains("原文や資料と読み比べ"));
         assert!(text.contains("`godd-unslop format`"));
         assert!(text.contains("docs/distribution/godd-unslop-SKILL.md"));
@@ -552,10 +552,10 @@ fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
     git(&root, &["init", "--quiet", "--template="]);
     let child = root.join("docs");
     fs::create_dir(&child).unwrap();
-    let base = "x".repeat(22_000);
+    let base = "x".repeat(22_500);
     fs::write(root.join(AGENTS), &base).unwrap();
     assert!(repository_skill::check(&root).is_ok());
-    fs::write(child.join(AGENTS), "x".repeat(11_000)).unwrap();
+    fs::write(child.join(AGENTS), "x".repeat(10_000)).unwrap();
     let error = repository_skill::check(&root).unwrap_err().to_string();
     assert!(
         error.contains("docs/AGENTS.md") || error.contains(r"docs\AGENTS.md"),
@@ -570,7 +570,7 @@ fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
     let error = repository_skill::check(&root).unwrap_err().to_string();
     assert!(error.contains("32 KiB"), "{error}");
 
-    fs::write(child.join(AGENTS), "x".repeat(12_000)).unwrap();
+    fs::write(child.join(AGENTS), "x".repeat(11_000)).unwrap();
     let error = repository_skill::check(&root).unwrap_err().to_string();
     assert!(error.contains("32 KiB"), "{error}");
 
