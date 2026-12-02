@@ -223,7 +223,12 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
 
 #[test]
 fn reply_rewrite_keeps_a_quote_after_an_unmatched_mark() {
-    for quote in ["結果は\"保留\"です。", "結果は\"保留\"でした。"] {
+    for quote in [
+        "結果は\"保留\"です。",
+        "結果は\"保留\"でした。",
+        "結果は\"保留\"だった。",
+        "結果は\"保留\"は変わりません。",
+    ] {
         let draft = format!("メモ \"閉じ忘れ。\n\n{quote}");
         let request = json!({"text":draft,"question":"結果は？"});
         assert!(finish(&request, quote).is_ok());
@@ -233,15 +238,17 @@ fn reply_rewrite_keeps_a_quote_after_an_unmatched_mark() {
 
 #[test]
 fn reply_rewrite_preserves_space_at_the_end_of_a_quote() {
-    for spacing in [" ", "\n", "\r\n"] {
-        let quote = format!("画面は\"保留{spacing}\"と表示します。");
-        let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
-        let request = json!({"text":draft,"question":"画面に何を表示する？"});
-        assert!(finish(&request, &quote).is_ok(), "{quote}");
-        assert!(
-            finish(&request, &quote.replace("保留", "承認済み")).is_err(),
-            "{quote}"
-        );
+    for mark in ['"', '\''] {
+        for spacing in [" ", "\n", "\r\n"] {
+            let quote = format!("画面は{mark}保留{spacing}{mark}は変わりません。");
+            let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
+            let request = json!({"text":draft,"question":"画面に何を表示する？"});
+            assert!(finish(&request, &quote).is_ok(), "{quote}");
+            assert!(
+                finish(&request, &quote.replace("保留", "承認済み")).is_err(),
+                "{quote}"
+            );
+        }
     }
 }
 

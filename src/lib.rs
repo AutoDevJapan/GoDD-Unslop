@@ -165,21 +165,6 @@ fn starts_attached_quotation(tail: &str) -> bool {
     ATTACHED_QUOTATION.is_match(tail)
 }
 
-fn japanese_quote_suffix(tail: &str) -> bool {
-    const SUFFIXES: &[&str] = &[
-        "と",
-        "です",
-        "でした",
-        "である",
-        "であった",
-        "を",
-        "が",
-        "に",
-        "の",
-    ];
-    SUFFIXES.iter().any(|suffix| tail.starts_with(suffix))
-}
-
 struct AsciiQuoteMark {
     position: usize,
     end: usize,
@@ -203,7 +188,6 @@ fn ascii_quote_mark(
         after
     };
     let next = tail.chars().next();
-    let japanese_suffix = japanese_quote_suffix(tail);
     let measurement = follows_number(before);
     let internal = delimiter == '\''
         && previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
@@ -230,6 +214,9 @@ fn ascii_quote_mark(
     if delimiter == '\'' && previous_boundary && tail.starts_with("n' ") {
         return None;
     }
+    // Positive weights favor delimiters next to quoted text. Lower weights
+    // leave ambiguous punctuation available without using it ahead of a
+    // stronger opening or closing mark.
     let opening_score = if attached {
         Some(6)
     } else if measurement {
@@ -268,10 +255,10 @@ fn ascii_quote_mark(
         Some(0)
     };
     let closing_score = if previous.is_none_or(char::is_whitespace) {
-        if japanese_suffix {
-            5
-        } else if next.is_some_and(char::is_alphanumeric) {
+        if next.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
             -6
+        } else if next.is_some_and(char::is_alphabetic) {
+            5
         } else {
             1
         }
@@ -279,8 +266,6 @@ fn ascii_quote_mark(
         -5
     } else if measurement {
         2
-    } else if delimiter == '"' && !next_boundary {
-        if after_word || japanese_suffix { 2 } else { -2 }
     } else if after_possessive && next_boundary {
         0
     } else if after_word {
@@ -304,8 +289,8 @@ fn is_punctuation(ch: char) -> bool {
 }
 
 fn append_ascii_quotes(marks: &mut Vec<AsciiQuoteMark>, quotes: &mut Vec<Range<usize>>) {
-    // Compare the complete alternatives for this group of prose. An apostrophe
-    // can be skipped. A paired quote earns the scores of both delimiters.
+    // Keep the best completed set of quotes and the best unfinished quote.
+    // On a tie prefer the later delimiter near the quoted text.
     let mut score = 0;
     let mut last_pair = None;
     let mut best_opening = None;
@@ -313,7 +298,8 @@ fn append_ascii_quotes(marks: &mut Vec<AsciiQuoteMark>, quotes: &mut Vec<Range<u
     for mark in marks.drain(..) {
         let opener = mark.opening_score.map(|weight| (score + weight, last_pair));
         if let Some((opening_score, start, previous_pair)) = best_opening
-            && opening_score + mark.closing_score > score
+            && opening_score + mark.closing_score > 0
+            && opening_score + mark.closing_score >= score
         {
             score = opening_score + mark.closing_score;
             last_pair = Some(pairs.len());
