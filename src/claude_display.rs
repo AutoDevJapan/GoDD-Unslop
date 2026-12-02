@@ -609,6 +609,51 @@ mod tests {
     }
 
     #[test]
+    fn final_batch_can_start_before_the_cache_entry_exists() {
+        let cache = isolated_cache("final-first");
+        create_cache(&cache).unwrap();
+        let first = batch(0, false, "確認を行いました。");
+        let path = pending_path(&cache, &first.message_id).unwrap();
+        let mut waited = false;
+        let frames = wait_for_frames(
+            &cache,
+            &path,
+            1,
+            Instant::now() + Duration::from_secs(5),
+            |_| {
+                assert!(!waited);
+                assert!(!path.exists());
+                waited = true;
+                process_batch(&cache, &first).unwrap();
+            },
+        )
+        .unwrap();
+        assert!(waited);
+        assert_eq!(format_message(frames, "").unwrap(), "確認しました。");
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn final_batch_without_any_predecessors_closes_at_the_deadline() {
+        let cache = isolated_cache("final-alone");
+        create_cache(&cache).unwrap();
+        let first = batch(0, false, "確認を行いました。");
+        let path = pending_path(&cache, &first.message_id).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            wait_for_frames(&cache, &path, 1, Instant::now(), |_| unreachable!())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        process_batch(&cache, &first).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
     fn rejects_message_ids_that_could_escape_the_cache() {
         assert!(pending_path(Path::new("cache"), "../../elsewhere").is_err());
     }
