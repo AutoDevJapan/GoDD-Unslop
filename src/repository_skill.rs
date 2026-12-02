@@ -351,6 +351,8 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Instal
     let mut plan = Vec::new();
     for target in &TARGETS {
         if claude_uses_alternate && target.name == CLAUDE_RULE {
+            check_worktree_spelling(root, target)
+                .map_err(|error| InstallError::at(Path::new(target.name), error))?;
             continue;
         }
         let path = root.join(target.name);
