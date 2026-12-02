@@ -18,14 +18,71 @@ static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(?:[a-z][a-z0-9+.-]*://|[/\\])[^\s<>"'、。！？「」『』]+"#)
         .expect("constant literal pattern")
 });
-static HTML_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)<(?:code|pre|kbd|samp)(?:\s[^>]*)?>.*?</(?:code|pre|kbd|samp)\s*>")
-        .expect("constant inline code pattern")
+static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<(/?)(code|pre|kbd|samp|q|cite)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*>"#)
+        .expect("constant protected HTML tag pattern")
 });
 static CONFIG_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]*(?:=[ \t]*|:[ \t]+)\S")
+    Regex::new(r"^[ \t]*(?:-[ \t]+)?[\p{L}_][\p{L}\p{N}_.-]*[ \t]*(?:=[ \t]*\S|:[ \t]+\S|:[ \t]*$)")
         .expect("constant configuration pattern")
 });
+
+fn delimited_records(text: &str, delimiter: char) -> bool {
+    let mut columns = None;
+    let mut records = 0;
+    let mut separators = 0;
+    let mut has_content = false;
+    let mut quoted = false;
+    for ch in text.chars().chain(std::iter::once('\n')) {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                has_content = true;
+            }
+            '\n' if !quoted && has_content => {
+                if separators == 0 || *columns.get_or_insert(separators) != separators {
+                    return false;
+                }
+                records += 1;
+                separators = 0;
+                has_content = false;
+            }
+            ch if ch == delimiter && !quoted => {
+                separators += 1;
+                has_content = true;
+            }
+            ch if !ch.is_whitespace() => has_content = true,
+            _ => {}
+        }
+    }
+    !quoted && records >= 2
+}
+
+fn html_literals(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    for captures in HTML_TAG.captures_iter(text) {
+        let tag = captures.get(2).unwrap().as_str();
+        let range = captures.get(0).unwrap().range();
+        if &captures[1] == "/" {
+            if let Some((opening, start)) = open.last()
+                && tag.eq_ignore_ascii_case(opening)
+            {
+                let start = *start;
+                open.pop();
+                if open.is_empty() {
+                    ranges.push(start..range.end);
+                }
+            }
+        } else {
+            open.push((tag, range.start));
+        }
+    }
+    if let Some((_, start)) = open.first() {
+        ranges.push(*start..text.len());
+    }
+    ranges
+}
 
 fn structured(text: &str) -> bool {
     let records = text.lines().map(str::trim).filter(|line| !line.is_empty());
@@ -48,21 +105,9 @@ fn structured(text: &str) -> bool {
     {
         return true;
     }
-    let mut table = records;
-    let Some(first) = table.next() else {
-        return false;
-    };
-    let Some(second) = table.next() else {
-        return false;
-    };
-    [',', '\t'].into_iter().any(|delimiter| {
-        let columns = first.matches(delimiter).count();
-        columns > 0
-            && second.matches(delimiter).count() == columns
-            && table
-                .clone()
-                .all(|line| line.matches(delimiter).count() == columns)
-    })
+    [',', '\t']
+        .into_iter()
+        .any(|delimiter| delimited_records(text, delimiter))
 }
 
 /// Apply small, repeatable edits to editable prose before displaying or delivering it.
@@ -78,7 +123,7 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
     let (prose, _, _, _) = prose_ranges(text);
     let mut protected = quote_ranges_in_prose(text, &prose, true, true);
     protected.extend(LITERAL.find_iter(text).map(|item| item.range()));
-    protected.extend(HTML_CODE.find_iter(text).map(|item| item.range()));
+    protected.extend(html_literals(text));
     let mut rewritten = String::new();
     let mut copied = 0;
     for range in editable_ranges(prose, &mut protected) {
@@ -91,13 +136,20 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
             } else {
                 "します"
             };
-            if action == "設定の確認" {
-                return format!("設定を確認{ending}");
-            }
-            // A preceding の may make the phrase a noun modifier.
-            if text[..range.start + matched.start()]
+            let prefix = text[..range.start + matched.start()]
                 .trim_end_matches(['*', '_', '~'])
-                .ends_with('の')
+                .trim_end_matches([' ', '\t']);
+            if action == "設定の確認" {
+                // Move the object marker only where this is a separate clause.
+                return if prefix.ends_with(['\n', '\r', '。', '！', '？']) || prefix.is_empty() {
+                    format!("設定を確認{ending}")
+                } else {
+                    matched.as_str().to_owned()
+                };
+            }
+            if ["の", "と", "や", "および", "及び", "または", "並びに"]
+                .iter()
+                .any(|suffix| prefix.ends_with(suffix))
             {
                 return matched.as_str().to_owned();
             }
@@ -105,7 +157,12 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
         });
         let edited = VERSION.replace_all(&wording, |captures: &Captures<'_>| {
             let matched = captures.get(0).expect("full match");
-            let suffix = wording[matched.end()..].chars().next();
+            let tail = if matched.end() == wording.len() {
+                &text[range.end..]
+            } else {
+                &wording[matched.end()..]
+            };
+            let suffix = tail.trim_start_matches(['*', '_', '~']).chars().next();
             if suffix.is_none_or(|ch| {
                 ch.is_whitespace()
                     || "はがをでとのにもかへ、。！？・:：）」]以上以下未超".contains(ch)
@@ -125,5 +182,8 @@ pub fn format_prose(text: &str) -> Result<Cow<'_, str>, Error> {
         return Ok(Cow::Borrowed(text));
     }
     rewritten.push_str(&text[copied..]);
+    if rewritten.len() > MAX_FORMAT_BYTES {
+        return Ok(Cow::Borrowed(text));
+    }
     Ok(Cow::Owned(rewritten))
 }
