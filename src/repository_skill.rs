@@ -74,21 +74,63 @@ const MARKERS: Error =
     Error("GoDD Unslopの管理マーカーが不正です。指示ファイルの管理ブロックを確認してください。");
 const BUSY: Error = Error("このリポジトリでは別のGoDD Unslopの導入・解除が進行中です。");
 const LOCK_ERROR: Error = Error("リポジトリの導入・解除に必要なロックを取得できません。");
-const SPELLING: Error = Error(
-    "指示ファイル名の大文字と小文字が違います。Gitと作業フォルダーで AGENTS.md などの正しい綴りに直してください。",
-);
+const SPELLING: Error =
+    Error("Gitと作業フォルダーでファイル名の大文字と小文字をそろえてください。");
+const INDEX_LINK: Error =
+    Error("Gitでシンボリックリンクとして登録されています。リンク先を確認してください。");
 const INDEX: Error =
     Error("Gitのインデックスを確認できません。git status で状態を確認してください。");
 
 /// Install or refresh the project instructions. Returns the absolute paths changed.
-pub fn install(root: &Path) -> Result<Vec<PathBuf>, Error> {
+pub fn install(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
     apply(root, Operation::Install)
 }
 
 /// Remove the installed blocks. Returns the absolute paths changed or removed.
-pub fn uninstall(root: &Path) -> Result<Vec<PathBuf>, Error> {
+pub fn uninstall(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
     apply(root, Operation::Uninstall)
 }
+
+/// List the files an install would change without writing to the repository.
+pub fn check(root: &Path) -> Result<Vec<PathBuf>, InstallError> {
+    let root = checked_root(root)?;
+    Ok(plan_changes(&root, Operation::Install)?
+        .into_iter()
+        .map(|change| change.path)
+        .collect())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstallError {
+    path: Option<PathBuf>,
+    cause: Error,
+}
+
+impl InstallError {
+    fn at(path: &Path, cause: Error) -> Self {
+        Self {
+            path: Some(path.to_path_buf()),
+            cause,
+        }
+    }
+}
+
+impl From<Error> for InstallError {
+    fn from(cause: Error) -> Self {
+        Self { path: None, cause }
+    }
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{} — ", path.display())?;
+        }
+        self.cause.fmt(f)
+    }
+}
+
+impl std::error::Error for InstallError {}
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -96,7 +138,7 @@ enum Operation {
     Uninstall,
 }
 
-fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, Error> {
+fn checked_root(root: &Path) -> Result<PathBuf, Error> {
     // Check parent components before Windows' path normalization can erase them.
     if root
         .components()
@@ -111,7 +153,12 @@ fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, Error> {
     }
     let root = std::path::absolute(root).map_err(|_| ROOT)?;
     check_root(&root)?;
-    let _lock = lock_repository(&root)?;
+    Ok(root)
+}
+
+fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, InstallError> {
+    let root = checked_root(root)?;
+    let lock = RepositoryLock(lock_repository(&root)?);
     check_root(&root)?;
 
     let git = git_directory(&root)?;
@@ -120,24 +167,32 @@ fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, Error> {
 
     // Prepare every replacement before changing any instruction file.
     let mut staging = Staging::new(&root, &git);
-    let result = (|| {
+    let result: Result<Vec<PathBuf>, InstallError> = (|| {
         let staged = plan
             .iter()
-            .map(|change| staging.write(change))
+            .map(|change| {
+                staging
+                    .write(change)
+                    .map_err(|error| InstallError::at(&change.path, error))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut changed = Vec::with_capacity(plan.len());
         for (change, staged) in plan.into_iter().zip(staged) {
-            confirm_original(&root, &change)?;
+            confirm_original(&root, &change)
+                .map_err(|error| InstallError::at(&change.path, error))?;
             if let Some(index) = staged {
-                staging.publish(index, &change)?;
+                staging
+                    .publish(index, &change)
+                    .map_err(|error| InstallError::at(&change.path, error))?;
             } else {
-                fs::remove_file(&change.path).map_err(|_| WRITE)?;
+                fs::remove_file(&change.path).map_err(|_| InstallError::at(&change.path, WRITE))?;
             }
             changed.push(change.path);
         }
         Ok(changed)
     })();
     staging.finish()?;
+    drop(lock);
     result
 }
 
@@ -204,6 +259,21 @@ fn check_parent(root: &Path, path: &Path) -> Result<bool, Error> {
 
 // Hold an OS lock for the entire read/plan/write cycle. Each process opens its own
 // handle, so a crashed process releases the lock without a stale-lock timeout.
+struct RepositoryLock(File);
+
+impl Drop for RepositoryLock {
+    fn drop(&mut self) {
+        // A concurrent fork can hold a copy of the descriptor until exec.
+        // Unlock the open file description even while that copy still exists.
+        #[cfg(unix)]
+        {
+            let _ = self.0.unlock();
+        }
+        #[cfg(not(unix))]
+        let _ = &self.0;
+    }
+}
+
 #[cfg(windows)]
 const LOCK_NAME: &str = ".godd-unslop-repository.lock";
 
@@ -232,14 +302,25 @@ fn lock_repository(root: &Path) -> Result<File, Error> {
 
 #[cfg(not(windows))]
 fn lock_repository(root: &Path) -> Result<File, Error> {
+    use std::{thread, time::Duration};
+
     // flock can lock a directory on Unix. It also works with Git worktree
     // pointers without creating a lock file or following the pointer.
     let file = File::open(root).map_err(|_| LOCK_ERROR)?;
-    file.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => BUSY,
-        fs::TryLockError::Error(_) => LOCK_ERROR,
-    })?;
-    Ok(file)
+    // Another thread spawning Git can briefly inherit a locked descriptor
+    // between fork and exec, even after the parent closes its copy.
+    const ATTEMPTS: usize = 16;
+    for attempt in 1..=ATTEMPTS {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if attempt < ATTEMPTS => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(BUSY),
+            Err(fs::TryLockError::Error(_)) => return Err(LOCK_ERROR),
+        }
+    }
+    unreachable!()
 }
 
 struct Change {
@@ -249,99 +330,107 @@ struct Change {
     permissions: Option<Permissions>,
 }
 
-fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Error> {
-    if matches!(operation, Operation::Install) {
-        check_spelling(root)?;
-    }
+fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, InstallError> {
+    check_index(root)?;
     let mut plan = Vec::new();
     for target in &TARGETS {
         let path = root.join(target.name);
-        let info = if check_parent(root, &path)? {
-            metadata(&path)?
-        } else {
-            None
-        };
-        if info.as_ref().is_some_and(|info| !info.is_file()) {
-            return Err(READ);
-        }
-        if info.is_none()
-            && (!target.create_if_missing || matches!(operation, Operation::Uninstall))
+        if let Some(change) = plan_change(root, &path, target, operation)
+            .map_err(|error| InstallError::at(Path::new(target.name), error))?
         {
-            continue;
-        }
-        let original = info.as_ref().map(|_| read(&path)).transpose()?;
-        let current = original.as_deref().unwrap_or_default();
-        let replacement = match (operation, managed_block(current)?) {
-            (Operation::Install, Some(block)) => {
-                let mut updated = current.to_owned();
-                let mut replacement = render(block.origin, block.eol);
-                // A final newline may have been removed by an editor.
-                replacement.push_str(block.trailing_eol);
-                updated.replace_range(block.range, &replacement);
-                Some(updated)
-            }
-            (Operation::Install, None) => Some(insert(current, original.is_some())),
-            (Operation::Uninstall, Some(block)) => {
-                let remove_file = matches!(block.origin, Origin::Created);
-                let mut remaining = current.to_owned();
-                remaining.replace_range(block.removal_range(current), "");
-                (!remove_file || !remaining.is_empty()).then_some(remaining)
-            }
-            (Operation::Uninstall, None) => continue,
-        };
-        if replacement != original {
-            if let (Operation::Install, Some((max_bytes, error)), Some(text)) =
-                (operation, &target.limit, &replacement)
-                && text.len() > *max_bytes
-            {
-                return Err(error.clone());
-            }
-            let permissions = info.map(|info| info.permissions());
-            if permissions.as_ref().is_some_and(Permissions::readonly) {
-                return Err(Error(
-                    "読み取り専用の指示ファイルがあります。書き込み権限を確認してください。",
-                ));
-            }
-            plan.push(Change {
-                path,
-                original,
-                replacement,
-                permissions,
-            });
+            plan.push(change);
         }
     }
     Ok(plan)
 }
 
-fn check_spelling(root: &Path) -> Result<(), Error> {
-    for target in &TARGETS {
-        let mut parent = root.to_owned();
-        for part in target.name.split('/') {
-            let mut exact = None;
-            let mut wrong_case = false;
-            for entry in fs::read_dir(&parent).map_err(|_| READ)? {
-                let entry = entry.map_err(|_| READ)?;
-                let name = entry.file_name();
-                if name == part {
-                    exact = Some(entry.path());
-                } else if name
-                    .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
-                {
-                    wrong_case = true;
-                }
-            }
-            if wrong_case {
+fn plan_change(
+    root: &Path,
+    path: &Path,
+    target: &Target,
+    operation: Operation,
+) -> Result<Option<Change>, Error> {
+    check_worktree_spelling(root, target)?;
+    let info = if check_parent(root, path)? {
+        metadata(path)?
+    } else {
+        None
+    };
+    if info.as_ref().is_some_and(|info| !info.is_file()) {
+        return Err(READ);
+    }
+    if info.is_none() && (!target.create_if_missing || matches!(operation, Operation::Uninstall)) {
+        return Ok(None);
+    }
+    let original = info.as_ref().map(|_| read(path)).transpose()?;
+    let current = original.as_deref().unwrap_or_default();
+    let replacement = match (operation, managed_block(current)?) {
+        (Operation::Install, Some(block)) => {
+            let mut updated = current.to_owned();
+            let mut replacement = render(block.origin, block.eol);
+            // A final newline may have been removed by an editor.
+            replacement.push_str(block.trailing_eol);
+            updated.replace_range(block.range, &replacement);
+            Some(updated)
+        }
+        (Operation::Install, None) => Some(insert(current, original.is_some())),
+        (Operation::Uninstall, Some(block)) => {
+            let remove_file = matches!(block.origin, Origin::Created);
+            let mut remaining = current.to_owned();
+            remaining.replace_range(block.removal_range(current), "");
+            (!remove_file || !remaining.is_empty()).then_some(remaining)
+        }
+        (Operation::Uninstall, None) => return Ok(None),
+    };
+    if replacement == original {
+        return Ok(None);
+    }
+    if let (Operation::Install, Some((max_bytes, error)), Some(text)) =
+        (operation, &target.limit, &replacement)
+        && text.len() > *max_bytes
+    {
+        return Err(error.clone());
+    }
+    let permissions = info.map(|info| info.permissions());
+    if permissions.as_ref().is_some_and(Permissions::readonly) {
+        return Err(Error(
+            "読み取り専用の指示ファイルがあります。書き込み権限を確認してください。",
+        ));
+    }
+    Ok(Some(Change {
+        path: path.to_owned(),
+        original,
+        replacement,
+        permissions,
+    }))
+}
+
+fn check_worktree_spelling(root: &Path, target: &Target) -> Result<(), Error> {
+    let mut parent = root.to_owned();
+    for part in target.name.split('/') {
+        let mut exact = None;
+        for entry in fs::read_dir(&parent).map_err(|_| READ)? {
+            let entry = entry.map_err(|_| READ)?;
+            let name = entry.file_name();
+            if name == part {
+                exact = Some(entry.path());
+            } else if name
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(part))
+            {
                 return Err(SPELLING);
             }
-            let Some(path) = exact else { break };
-            if !metadata(&path)?.is_some_and(|info| info.is_dir()) {
-                break;
-            }
-            parent = path;
         }
+        let Some(path) = exact else { break };
+        if !metadata(&path)?.is_some_and(|info| info.is_dir()) {
+            break;
+        }
+        parent = path;
     }
+    Ok(())
+}
 
+fn check_index(root: &Path) -> Result<(), InstallError> {
     // A case-insensitive checkout can have the right spelling on disk while
     // the index still records the old spelling.
     if metadata(&root.join(".git"))?.is_some_and(|info| info.is_dir())
@@ -356,7 +445,7 @@ fn check_spelling(root: &Path) -> Result<(), Error> {
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .args(["ls-files", "-z", "--"]);
+        .args(["ls-files", "--stage", "-z", "--"]);
     for target in &TARGETS {
         command.arg(format!(":(icase){}", target.name));
     }
@@ -367,13 +456,24 @@ fn check_spelling(root: &Path) -> Result<(), Error> {
     }
     let result = command.output().map_err(|_| INDEX)?;
     if !result.status.success() {
-        return Err(INDEX);
+        return Err(INDEX.into());
     }
-    for indexed in result.stdout.split(|b| *b == 0) {
+    for row in result
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|row| !row.is_empty())
+    {
+        let separator = row.iter().position(|byte| *byte == b'\t').ok_or(INDEX)?;
+        let (fields, name) = (&row[..separator], &row[separator + 1..]);
         for target in &TARGETS {
-            let name = target.name.as_bytes();
-            if indexed.eq_ignore_ascii_case(name) && indexed != name {
-                return Err(SPELLING);
+            if !name.eq_ignore_ascii_case(target.name.as_bytes()) {
+                continue;
+            }
+            if name != target.name.as_bytes() {
+                return Err(InstallError::at(Path::new(target.name), SPELLING));
+            }
+            if fields.starts_with(b"120000 ") || fields.starts_with(b"160000 ") {
+                return Err(InstallError::at(Path::new(target.name), INDEX_LINK));
             }
         }
     }
@@ -574,6 +674,9 @@ const STAGED_FILE: &str = "replacement";
 const BACKUP_FILE: &str = "original";
 const STAGING_ERROR: Error =
     Error("Git の管理ディレクトリにある指示ファイルの一時領域を操作できません。");
+#[cfg(unix)]
+const UNIX_METADATA_ERROR: Error =
+    Error("指示ファイルの所有者、権限、または拡張属性を引き継げません。");
 const VOLUME_ERROR: Error =
     Error("Git の管理ディレクトリと指示ファイルは同じボリュームに置いてください。");
 const RECOVERY_ERROR: Error = Error(
@@ -617,6 +720,8 @@ fn git_directory(root: &Path) -> Result<PathBuf, Error> {
 struct Staged {
     directory: PathBuf,
     target: PathBuf,
+    #[cfg(unix)]
+    original_metadata: Option<Metadata>,
 }
 
 impl Staged {
@@ -696,6 +801,8 @@ fn recover_staged(root: &Path, git: &Path) -> Result<(), Error> {
         Staged {
             directory,
             target: root.join(target.name),
+            #[cfg(unix)]
+            original_metadata: None,
         }
         .recover(root)?;
     }
@@ -758,6 +865,8 @@ impl<'a> Staging<'a> {
         self.files.push(Staged {
             directory,
             target: change.path.clone(),
+            #[cfg(unix)]
+            original_metadata: None,
         });
         let directory = &self.files[index].directory;
         // Make the destination recoverable before creating any file with text.
@@ -769,16 +878,23 @@ impl<'a> Staging<'a> {
         writeln!(record, "{name}").map_err(|_| STAGING_ERROR)?;
         record.sync_all().map_err(|_| STAGING_ERROR)?;
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(directory.join(STAGED_FILE))
-            .map_err(|_| WRITE)?;
+        let staged_path = directory.join(STAGED_FILE);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        let mut file = if change.original.is_none() {
+            stage_new_unix_file(&options, &change.path, &staged_path)?
+        } else {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).open(&staged_path).map_err(|_| WRITE)?
+        };
+        #[cfg(not(unix))]
+        let mut file = options.open(&staged_path).map_err(|_| WRITE)?;
+
         file.write_all(replacement.as_bytes()).map_err(|_| WRITE)?;
-        #[cfg(not(windows))]
-        if let Some(permissions) = &change.permissions {
-            file.set_permissions(permissions.clone())
-                .map_err(|_| WRITE)?;
+        #[cfg(unix)]
+        if change.original.is_some() {
+            self.files[index].original_metadata = Some(copy_unix_metadata(&change.path, &file)?);
         }
         file.sync_all().map_err(|_| WRITE)?;
         Ok(Some(index))
@@ -790,6 +906,13 @@ impl<'a> Staging<'a> {
         let source = stage.directory.join(STAGED_FILE);
         if !regular_file(&source)? {
             return Err(WRITE);
+        }
+        #[cfg(unix)]
+        if let Some(original) = &stage.original_metadata {
+            let current = metadata(&change.path)?.ok_or(UNIX_METADATA_ERROR)?;
+            if !unix_metadata_unchanged(original, &current) {
+                return Err(UNIX_METADATA_ERROR);
+            }
         }
         if change.original.is_some() {
             #[cfg(windows)]
@@ -843,12 +966,98 @@ fn create_stage_directory(git: &Path) -> Result<PathBuf, Error> {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = git.join(format!("{STAGE_PREFIX}{}-{id}", std::process::id()));
         match builder.create(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                #[cfg(target_os = "macos")]
+                if unix_metadata::make_private(&path).is_err() {
+                    let _ = fs::remove_dir(&path);
+                    return Err(UNIX_METADATA_ERROR);
+                }
+                return Ok(path);
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(STAGING_ERROR),
         }
     }
 }
+
+#[cfg(unix)]
+fn stage_new_unix_file(
+    options: &OpenOptions,
+    target: &Path,
+    staged_path: &Path,
+) -> Result<File, Error> {
+    use std::os::unix::fs::MetadataExt;
+
+    let stage_name = staged_path
+        .parent()
+        .and_then(Path::file_name)
+        .ok_or(STAGING_ERROR)?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(stage_name);
+    name.push(".empty");
+    let empty_path = target.with_file_name(name);
+    // Let the destination directory and umask determine the permissions. The
+    // only scratch file in the worktree has zero bytes.
+    let file = options.open(&empty_path).map_err(|_| WRITE)?;
+    let opened = file.metadata().map_err(|_| WRITE)?;
+    let matches_opened = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|info| {
+            info.is_file() && info.ino() == opened.ino() && info.dev() == opened.dev()
+        })
+    };
+    if fs::rename(&empty_path, staged_path).is_err() {
+        if matches_opened(&empty_path) {
+            let _ = fs::remove_file(&empty_path);
+        }
+        return Err(WRITE);
+    }
+    if !matches_opened(staged_path)
+        || !file
+            .metadata()
+            .is_ok_and(|info| info.nlink() == 1 && info.len() == 0)
+    {
+        return Err(WRITE);
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn copy_unix_metadata(source: &Path, staged: &File) -> Result<Metadata, Error> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let current = metadata(source)?.filter(Metadata::is_file).ok_or(READ)?;
+        let original = File::open(source).map_err(|_| READ)?;
+        let opened = original.metadata().map_err(|_| READ)?;
+        if !unix_metadata_unchanged(&current, &opened) {
+            return Err(UNIX_METADATA_ERROR);
+        }
+        unix_metadata::copy(&original, staged).map_err(|_| UNIX_METADATA_ERROR)?;
+        if !unix_metadata_unchanged(&opened, &original.metadata().map_err(|_| READ)?) {
+            return Err(UNIX_METADATA_ERROR);
+        }
+        Ok(opened)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        // A mode-only copy could silently remove an ACL on these platforms.
+        let _ = (source, staged);
+        Err(UNIX_METADATA_ERROR)
+    }
+}
+
+#[cfg(unix)]
+fn unix_metadata_unchanged(before: &Metadata, after: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // The inode change time includes permission and ACL changes.
+    before.dev() == after.dev()
+        && before.ino() == after.ino()
+        && before.ctime() == after.ctime()
+        && before.ctime_nsec() == after.ctime_nsec()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_metadata;
 
 fn check_volume(git: &Path, parent: &Path) -> Result<(), Error> {
     #[cfg(unix)]
