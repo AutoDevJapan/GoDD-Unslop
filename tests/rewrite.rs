@@ -88,7 +88,7 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
 
 #[test]
 fn reply_rewrite_preserves_plain_quotes_across_paragraphs() {
-    for (open, close) in [("「", "」"), ("“", "”"), ("\"", "\"")] {
+    for (open, close) in [("「", "」"), ("“", "”"), ("\"", "\""), ("'", "'")] {
         let answer =
             format!("結果は{open}処理を確認中です。\n\n次の連絡までお待ちください。{close}");
         let draft = format!("{answer}\n\n## 補足\n\n- 一般的な説明です。");
@@ -96,6 +96,25 @@ fn reply_rewrite_preserves_plain_quotes_across_paragraphs() {
 
         assert!(finish(&request, &answer).is_ok());
         assert!(finish(&request, &answer.replace("確認中", "完了")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
+    let answer = "判定は'保留'です。";
+    for extra in [
+        "参照先は Users' Guide です。",
+        "参照先は Users’ Guide です。",
+        "棚は6'です。",
+        "棚は６'です。",
+    ] {
+        let draft = format!("{extra}\n\n{answer}");
+        let request = json!({"text":draft,"question":"判定は？"});
+        assert!(finish(&request, answer).is_ok(), "{extra}");
+        assert!(
+            finish(&request, &draft.replace("保留", "承認済み")).is_err(),
+            "{extra}"
+        );
     }
 }
 
@@ -123,7 +142,10 @@ fn reply_rewrite_can_end_at_an_unchanged_indented_code_block() {
         let request = json!({"text":draft,"question":"実行例を教えて"});
 
         assert!(finish(&request, &answer).is_ok());
-        assert!(finish(&request, answer.strip_suffix(newline).unwrap()).is_err());
+        let without_final_newline = answer.strip_suffix(newline).unwrap();
+        let restored = finish(&request, without_final_newline).unwrap();
+        assert_eq!(restored["rewritten_text"], answer);
+        assert!(finish(&request, &without_final_newline.replace("first", "third")).is_err());
     }
 }
 

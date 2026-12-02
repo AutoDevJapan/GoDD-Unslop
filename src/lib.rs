@@ -205,19 +205,32 @@ fn quote_ranges_in_prose(
                     let at = range.start + offset;
                     let c = quoted.unwrap_or(c);
                     let end = at + entity.map_or(c.len_utf8(), |item| item.len());
-                    if scope == QuoteScope::ConsecutiveParagraphs
-                        && c == '"'
-                        && open_counts[2] == 0
-                        && text[..at].chars().next_back().is_some_and(|previous| {
-                            previous.is_ascii_digit() || ('０'..='９').contains(&previous)
-                        })
-                    {
-                        // A measurement mark after a number cannot open a quotation.
-                        continue;
-                    }
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
+                    }
+                    if scope == QuoteScope::ConsecutiveParagraphs {
+                        let previous = text[..at].chars().next_back();
+                        let ambiguous_opening = match c {
+                            '"' => {
+                                open_counts[2] == 0
+                                    && previous.is_some_and(|prev| {
+                                        prev.is_ascii_digit() || ('０'..='９').contains(&prev)
+                                    })
+                            }
+                            '\'' => {
+                                open_counts[3] == 0
+                                    && previous.is_some_and(|prev| {
+                                        prev.is_ascii_alphanumeric()
+                                            || ('０'..='９').contains(&prev)
+                                    })
+                            }
+                            _ => false,
+                        };
+                        // Feet, inches, and English possessives cannot open quotes.
+                        if ambiguous_opening {
+                            continue;
+                        }
                     }
                     let word_character = |ch: char| {
                         if use_typographic_quotes {
