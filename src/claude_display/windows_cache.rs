@@ -14,8 +14,8 @@ pub(super) fn seal(text: &[u8]) -> io::Result<Vec<u8>> {
     transform(text, true)
 }
 
-pub(super) fn open(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-    transform(&bytes, false)
+pub(super) fn open(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    transform(bytes, false)
 }
 
 fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
