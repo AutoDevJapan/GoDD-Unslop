@@ -1,5 +1,5 @@
 //! Install GoDD Unslop in the instruction files that project hosts discover.
-use crate::{Error, skill::CONTENT};
+use crate::Error;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::{
     fs::{self, File, Metadata, OpenOptions, Permissions},
@@ -9,20 +9,59 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const TARGETS: [(&str, bool); 4] = [
-    ("AGENTS.md", true),
-    ("AGENTS.override.md", false),
-    ("CLAUDE.md", true),
-    (".github/copilot-instructions.md", true),
+struct Target {
+    name: &'static str,
+    create_if_missing: bool,
+    limit: Option<(usize, Error)>,
+}
+
+const TARGETS: [Target; 4] = [
+    Target {
+        name: "AGENTS.md",
+        create_if_missing: true,
+        limit: Some((
+            24_000,
+            Error(
+                "導入後の AGENTS.md が読み込み上限24,000バイトを超えます。既存の指示を整理してからやり直してください。",
+            ),
+        )),
+    },
+    Target {
+        name: "AGENTS.override.md",
+        create_if_missing: false,
+        limit: Some((
+            32_768,
+            Error(
+                "導入後の AGENTS.override.md が読み込み上限32 KiBを超えます。既存の指示を整理してからやり直してください。",
+            ),
+        )),
+    },
+    Target {
+        name: ".claude/rules/godd-unslop.md",
+        create_if_missing: true,
+        limit: None,
+    },
+    Target {
+        name: ".github/copilot-instructions.md",
+        create_if_missing: true,
+        limit: None,
+    },
 ];
 const START: &str = "<!-- godd-unslop:repository:start ";
 const END: &str = "<!-- godd-unslop:repository:end -->";
 const BOM: char = '\u{feff}';
 const GUIDANCE: &str = concat!(
     "## GoDD Unslop\n\n",
-    "このリポジトリで回答、進捗報告、文書、Issue、PRなどの日本語を書くときは、短い文章でも、",
-    "下のGoDD Unslopの手順を初稿から適用してください。",
-    "出力前に原文や資料と読み比べ、事実や条件が保たれ、相手に合った口調になっているか確かめてください。"
+    "このリポジトリで日本語の返信、文書、メール、Issue、PRなどを書くときは、短い文章にも次の手順を適用してください。\n\n",
+    "1. 書き手と読み手、伝える事実や依頼を確認し、読み手が最初に知りたいことから書きます。",
+    "   操作を案内するときは、どこで何をするか、何が表示されれば成功かを書きます。\n",
+    "2. 条件と動作は一緒に書きます。補足に移るときは行を分け、話題が変わるところには空行を入れます。",
+    "   Markdownで次の行に見せるときは、行末にバックスラッシュを置きます。\n",
+    "3. 出力前に原文や資料と読み比べます。数値、単位、期日、主体、否定、条件、約束と確かさを保ち、",
+    "   引用、コード、URLや機械が読む形式は変えません。原文と読み手に合う口調か、依頼が補足に埋もれていないかを確かめます。\n\n",
+    "ソフトウェアの更新番号は「バージョン2.4.1」のように書きます。「Windows版」「改訂第3版」は表記を保ちます。\n\n",
+    "言い回しや文体の詳しい例は GoDD Unslop の配布 Skill にあります。",
+    " [GoDD Unslop の Skill](https://github.com/AutoDevJapan/GoDD-Unslop/blob/main/docs/distribution/godd-unslop-SKILL.md)"
 );
 
 const REDIRECT: Error =
@@ -35,6 +74,11 @@ const MARKERS: Error =
     Error("GoDD Unslopの管理マーカーが不正です。指示ファイルの管理ブロックを確認してください。");
 const BUSY: Error = Error("このリポジトリでは別のGoDD Unslopの導入・解除が進行中です。");
 const LOCK_ERROR: Error = Error("リポジトリの導入・解除に必要なロックを取得できません。");
+const SPELLING: Error = Error(
+    "指示ファイル名の大文字と小文字が違います。Gitと作業フォルダーで AGENTS.md などの正しい綴りに直してください。",
+);
+const INDEX: Error =
+    Error("Gitのインデックスを確認できません。git status で状態を確認してください。");
 
 /// Install or refresh the project instructions. Returns the absolute paths changed.
 pub fn install(root: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -70,25 +114,31 @@ fn apply(root: &Path, operation: Operation) -> Result<Vec<PathBuf>, Error> {
     let _lock = lock_repository(&root)?;
     check_root(&root)?;
 
+    let git = git_directory(&root)?;
+    recover_staged(&root, &git)?;
     let plan = plan_changes(&root, operation)?;
-    // Prepare all new bytes before changing any instruction file. Each
-    // replacement is atomic and keeps the remaining work discoverable on retry.
-    let mut staging = Staging::new(&root, &plan)?;
-    let staged = plan
-        .iter()
-        .map(|change| staging.write(change))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut changed = Vec::with_capacity(plan.len());
-    for (change, staged) in plan.into_iter().zip(staged) {
-        confirm_original(&root, &change)?;
-        if let Some(source) = staged {
-            staging.publish(&source, &change.path)?;
-        } else {
-            fs::remove_file(&change.path).map_err(|_| WRITE)?;
+
+    // Prepare every replacement before changing any instruction file.
+    let mut staging = Staging::new(&root, &git);
+    let result = (|| {
+        let staged = plan
+            .iter()
+            .map(|change| staging.write(change))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut changed = Vec::with_capacity(plan.len());
+        for (change, staged) in plan.into_iter().zip(staged) {
+            confirm_original(&root, &change)?;
+            if let Some(index) = staged {
+                staging.publish(index, &change)?;
+            } else {
+                fs::remove_file(&change.path).map_err(|_| WRITE)?;
+            }
+            changed.push(change.path);
         }
-        changed.push(change.path);
-    }
-    Ok(changed)
+        Ok(changed)
+    })();
+    staging.finish()?;
+    result
 }
 
 fn check_root(root: &Path) -> Result<(), Error> {
@@ -134,12 +184,22 @@ fn is_redirect(info: &Metadata) -> bool {
     }
 }
 
-fn check_github(root: &Path) -> Result<bool, Error> {
-    match metadata(&root.join(".github"))? {
-        Some(info) if !info.is_dir() => Err(Error(".github をフォルダーとして開けません。")),
-        Some(_) => Ok(true),
-        None => Ok(false),
+fn check_parent(root: &Path, path: &Path) -> Result<bool, Error> {
+    let mut parent = root.to_path_buf();
+    for part in path
+        .parent()
+        .unwrap()
+        .strip_prefix(root)
+        .map_err(|_| ROOT)?
+    {
+        parent.push(part);
+        match metadata(&parent)? {
+            Some(info) if info.is_dir() => {}
+            Some(_) => return Err(READ),
+            None => return Ok(false),
+        }
     }
+    Ok(true)
 }
 
 // Hold an OS lock for the entire read/plan/write cycle. Each process opens its own
@@ -190,19 +250,23 @@ struct Change {
 }
 
 fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Error> {
-    let github_exists = check_github(root)?;
+    if matches!(operation, Operation::Install) {
+        check_spelling(root)?;
+    }
     let mut plan = Vec::new();
-    for (name, create_if_missing) in TARGETS {
-        let path = root.join(name);
-        let info = if !github_exists && name.starts_with(".github/") {
-            None
-        } else {
+    for target in &TARGETS {
+        let path = root.join(target.name);
+        let info = if check_parent(root, &path)? {
             metadata(&path)?
+        } else {
+            None
         };
         if info.as_ref().is_some_and(|info| !info.is_file()) {
             return Err(READ);
         }
-        if info.is_none() && (!create_if_missing || matches!(operation, Operation::Uninstall)) {
+        if info.is_none()
+            && (!target.create_if_missing || matches!(operation, Operation::Uninstall))
+        {
             continue;
         }
         let original = info.as_ref().map(|_| read(&path)).transpose()?;
@@ -226,6 +290,12 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Error>
             (Operation::Uninstall, None) => continue,
         };
         if replacement != original {
+            if let (Operation::Install, Some((max_bytes, error)), Some(text)) =
+                (operation, &target.limit, &replacement)
+                && text.len() > *max_bytes
+            {
+                return Err(error.clone());
+            }
             let permissions = info.map(|info| info.permissions());
             if permissions.as_ref().is_some_and(Permissions::readonly) {
                 return Err(Error(
@@ -241,6 +311,73 @@ fn plan_changes(root: &Path, operation: Operation) -> Result<Vec<Change>, Error>
         }
     }
     Ok(plan)
+}
+
+fn check_spelling(root: &Path) -> Result<(), Error> {
+    for target in &TARGETS {
+        let mut parent = root.to_owned();
+        for part in target.name.split('/') {
+            let mut exact = None;
+            let mut wrong_case = false;
+            for entry in fs::read_dir(&parent).map_err(|_| READ)? {
+                let entry = entry.map_err(|_| READ)?;
+                let name = entry.file_name();
+                if name == part {
+                    exact = Some(entry.path());
+                } else if name
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
+                {
+                    wrong_case = true;
+                }
+            }
+            if wrong_case {
+                return Err(SPELLING);
+            }
+            let Some(path) = exact else { break };
+            if !metadata(&path)?.is_some_and(|info| info.is_dir()) {
+                break;
+            }
+            parent = path;
+        }
+    }
+
+    // A case-insensitive checkout can have the right spelling on disk while
+    // the index still records the old spelling.
+    if metadata(&root.join(".git"))?.is_some_and(|info| info.is_dir())
+        && metadata(&root.join(".git/index"))?.is_none()
+    {
+        return Ok(());
+    }
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .args(["ls-files", "-z", "--"]);
+    for target in &TARGETS {
+        command.arg(format!(":(icase){}", target.name));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = command.output().map_err(|_| INDEX)?;
+    if !result.status.success() {
+        return Err(INDEX);
+    }
+    for indexed in result.stdout.split(|b| *b == 0) {
+        for target in &TARGETS {
+            let name = target.name.as_bytes();
+            if indexed.eq_ignore_ascii_case(name) && indexed != name {
+                return Err(SPELLING);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read(path: &Path) -> Result<String, Error> {
@@ -293,17 +430,26 @@ fn managed_block(text: &str) -> Result<Option<Block>, Error> {
     let mut opening = None;
     let mut block = None;
     // A marker shown in a code example or quote is not an installed block.
+    let mut excluded = Vec::new();
     for (event, range) in
         Parser::new_ext(body, Options::ENABLE_YAML_STYLE_METADATA_BLOCKS).into_offset_iter()
     {
-        if !matches!(event, Event::Start(Tag::HtmlBlock))
-            || (range.start != 0 && body.as_bytes()[range.start - 1] != b'\n')
+        if matches!(
+            event,
+            Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_) | Tag::MetadataBlock(_))
+        ) {
+            excluded.push(range);
+        }
+    }
+    let mut offset = bom_len;
+    for line in body.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        if !line.starts_with("<!-- godd-unslop:repository:")
+            || excluded.iter().any(|range| range.contains(&(at - bom_len)))
         {
             continue;
         }
-        let offset = range.start + bom_len;
-        let html = &body[range];
-        let line = html.split_inclusive('\n').next().unwrap_or_default();
         let marker = line.trim_end_matches(['\r', '\n']);
         if let Some(fields) = marker.strip_prefix(START) {
             if opening.is_some() || block.is_some() {
@@ -315,11 +461,11 @@ fn managed_block(text: &str) -> Result<Option<Block>, Error> {
                 "created -->" => Origin::Created,
                 _ => return Err(MARKERS),
             };
-            opening = Some((offset, origin, line_ending(line)));
+            opening = Some((at, origin, line_ending(line)));
         } else if marker == END {
             let (from, origin, eol) = opening.take().ok_or(MARKERS)?;
             block = Some(Block {
-                range: from..offset + line.len(),
+                range: from..offset,
                 origin,
                 eol,
                 trailing_eol: newline_suffix(line),
@@ -399,25 +545,14 @@ fn render(origin: Origin, eol: &str) -> String {
         Origin::Existing => "existing",
         Origin::Created => "created",
     };
-    let skill = CONTENT.replace("\r\n", "\n");
-    // The project file already supplies its own metadata. Embed the Skill body
-    // as Markdown without introducing a second YAML header.
-    let body = skill
-        .strip_prefix("---\n")
-        .and_then(|content| content.split_once("\n---\n"))
-        .map_or(skill.as_str(), |(_, body)| body);
-    format!(
-        "{START}{state} -->\n{GUIDANCE}\n\n{}\n\n{END}",
-        body.trim_end_matches('\n')
-    )
-    .replace('\n', eol)
+    format!("{START}{state} -->\n{GUIDANCE}\n\n{END}").replace('\n', eol)
 }
 
 fn confirm_original(root: &Path, change: &Change) -> Result<(), Error> {
     check_root(root)?;
-    if change.path.parent() != Some(root) && !check_github(root)? {
+    if !check_parent(root, &change.path)? {
         return Err(Error(
-            "処理中に .github フォルダーがなくなりました。操作をやり直してください。",
+            "処理中に指示ファイルのフォルダーがなくなりました。操作をやり直してください。",
         ));
     }
     let (current, permissions) = match metadata(&change.path)? {
@@ -433,88 +568,405 @@ fn confirm_original(root: &Path, change: &Change) -> Result<(), Error> {
     Ok(())
 }
 
-// Stage beside each destination. That keeps the rename on the same volume and
-// inherits the permissions of the appropriate parent directory.
+const STAGE_PREFIX: &str = "godd-unslop-stage-";
+const STAGE_RECORD: &str = "target-v1";
+const STAGED_FILE: &str = "replacement";
+const BACKUP_FILE: &str = "original";
+const STAGING_ERROR: Error =
+    Error("Git の管理ディレクトリにある指示ファイルの一時領域を操作できません。");
+const VOLUME_ERROR: Error =
+    Error("Git の管理ディレクトリと指示ファイルは同じボリュームに置いてください。");
+const RECOVERY_ERROR: Error = Error(
+    "指示ファイルを復元できません。Git の管理ディレクトリの godd-unslop-stage- で始まるフォルダーにある original を確認してください。",
+);
+
+fn git_directory(root: &Path) -> Result<PathBuf, Error> {
+    let marker = root.join(".git");
+    let info = metadata(&marker)?.ok_or(ROOT)?;
+    let directory = if info.is_file() {
+        // Git writes a gitfile for linked worktrees. Relative paths start at the
+        // gitfile's parent, and may contain spaces or end with CRLF.
+        let gitfile = fs::read(&marker).map_err(|_| STAGING_ERROR)?;
+        let value = gitfile.strip_prefix(b"gitdir: ").ok_or(STAGING_ERROR)?;
+        let end = value
+            .iter()
+            .rposition(|byte| !matches!(byte, b'\r' | b'\n'))
+            .ok_or(STAGING_ERROR)?;
+        let value = &value[..=end];
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(value)
+        };
+        #[cfg(not(unix))]
+        let path = std::ffi::OsStr::new(std::str::from_utf8(value).map_err(|_| STAGING_ERROR)?);
+        root.join(path)
+    } else {
+        marker
+    };
+    check_directories(&directory)?;
+    let directory = fs::canonicalize(&directory).map_err(|_| STAGING_ERROR)?;
+    // A gitfile can point inside the worktree. Staged text must stay outside
+    // the paths that Git can add, even for a nonstandard gitfile.
+    if info.is_file() && directory.starts_with(fs::canonicalize(root).map_err(|_| ROOT)?) {
+        return Err(STAGING_ERROR);
+    }
+    Ok(directory)
+}
+
+struct Staged {
+    directory: PathBuf,
+    target: PathBuf,
+}
+
+impl Staged {
+    fn recover(&self, root: &Path) -> Result<(), Error> {
+        check_directories(&self.directory)?;
+        let backup = self.directory.join(BACKUP_FILE);
+        let replacement = self.directory.join(STAGED_FILE);
+        let replacement_exists = regular_file(&replacement)?;
+        if regular_file(&backup)? {
+            // ReplaceFileW can leave the old file under the backup name after
+            // a failed or interrupted move. Never overwrite a concurrent edit.
+            check_root(root)?;
+            if !check_parent(root, &self.target)? {
+                return Err(RECOVERY_ERROR);
+            }
+            if !regular_file(&self.target)? {
+                move_new(&backup, &self.target).map_err(|_| RECOVERY_ERROR)?;
+            } else if replacement_exists {
+                return Err(RECOVERY_ERROR);
+            } else {
+                // The replacement name is consumed once the new file is live.
+                fs::remove_file(&backup).map_err(|_| STAGING_ERROR)?;
+            }
+        }
+        if replacement_exists {
+            fs::remove_file(&replacement).map_err(|_| STAGING_ERROR)?;
+        }
+        fs::remove_file(self.directory.join(STAGE_RECORD)).map_err(|_| STAGING_ERROR)?;
+        match fs::remove_dir(&self.directory) {
+            Ok(()) => Ok(()),
+            // An unrelated file placed here belongs to its creator.
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            Err(_) => Err(STAGING_ERROR),
+        }
+    }
+}
+
+fn regular_file(path: &Path) -> Result<bool, Error> {
+    match metadata(path)? {
+        Some(info) if info.is_file() => Ok(true),
+        Some(_) => Err(STAGING_ERROR),
+        None => Ok(false),
+    }
+}
+
+fn recover_staged(root: &Path, git: &Path) -> Result<(), Error> {
+    for entry in fs::read_dir(git).map_err(|_| STAGING_ERROR)? {
+        let entry = entry.map_err(|_| STAGING_ERROR)?;
+        let name = entry.file_name();
+        let Some((pid, sequence)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(STAGE_PREFIX))
+            .and_then(|id| id.split_once('-'))
+        else {
+            continue;
+        };
+        if pid.parse::<u32>().is_err() || sequence.parse::<usize>().is_err() {
+            continue;
+        }
+        let directory = entry.path();
+        if !entry.file_type().map_err(|_| STAGING_ERROR)?.is_dir()
+            || !metadata(&directory)?.is_some_and(|info| info.is_dir())
+        {
+            continue;
+        }
+        let record = directory.join(STAGE_RECORD);
+        if !regular_file(&record)? {
+            continue;
+        }
+        let name = fs::read(&record).map_err(|_| STAGING_ERROR)?;
+        let Some(target) = TARGETS
+            .iter()
+            .find(|target| name.strip_suffix(b"\n") == Some(target.name.as_bytes()))
+        else {
+            continue;
+        };
+        Staged {
+            directory,
+            target: root.join(target.name),
+        }
+        .recover(root)?;
+    }
+    Ok(())
+}
+
 struct Staging<'a> {
     root: &'a Path,
-    created_github: bool,
-    files: Vec<PathBuf>,
+    git: &'a Path,
+    created_parents: Vec<PathBuf>,
+    files: Vec<Staged>,
 }
 
 impl<'a> Staging<'a> {
-    fn new(root: &'a Path, plan: &[Change]) -> Result<Self, Error> {
-        let needs_github = plan
-            .iter()
-            .any(|change| change.path.parent() != Some(root) && change.replacement.is_some());
-        let created_github = needs_github && !check_github(root)?;
-        if created_github {
-            fs::create_dir(root.join(".github")).map_err(|_| WRITE)?;
-        }
-        Ok(Self {
+    fn new(root: &'a Path, git: &'a Path) -> Self {
+        Self {
             root,
-            created_github,
+            git,
+            created_parents: Vec::new(),
             files: Vec::new(),
-        })
+        }
     }
 
-    fn write(&mut self, change: &Change) -> Result<Option<PathBuf>, Error> {
+    fn prepare_parent(&mut self, target: &Path) -> Result<(), Error> {
+        check_root(self.root)?;
+        if !check_parent(self.root, target)? {
+            let relative = target
+                .parent()
+                .and_then(|parent| parent.strip_prefix(self.root).ok())
+                .ok_or(ROOT)?;
+            let mut parent = self.root.to_path_buf();
+            for part in relative.components() {
+                parent.push(part);
+                match metadata(&parent)? {
+                    Some(info) if info.is_dir() => {}
+                    Some(_) => return Err(WRITE),
+                    None => {
+                        fs::create_dir(&parent).map_err(|_| WRITE)?;
+                        self.created_parents.push(parent.clone());
+                    }
+                }
+            }
+        }
+        check_volume(self.git, target.parent().ok_or(ROOT)?)
+    }
+
+    fn write(&mut self, change: &Change) -> Result<Option<usize>, Error> {
         let Some(replacement) = &change.replacement else {
             return Ok(None);
         };
-        let parent = change.path.parent().unwrap();
-        check_root(self.root)?;
-        if parent != self.root && !check_github(self.root)? {
-            return Err(WRITE);
-        }
-        let (path, mut file) = create_temp(parent)?;
-        self.files.push(path.clone());
+        self.prepare_parent(&change.path)?;
+        let target = change.path.strip_prefix(self.root).map_err(|_| ROOT)?;
+        let name = TARGETS
+            .iter()
+            .find(|entry| Path::new(entry.name) == target)
+            .ok_or(ROOT)?
+            .name;
+        let directory = create_stage_directory(self.git)?;
+        let index = self.files.len();
+        self.files.push(Staged {
+            directory,
+            target: change.path.clone(),
+        });
+        let directory = &self.files[index].directory;
+        // Make the destination recoverable before creating any file with text.
+        let mut record = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(STAGE_RECORD))
+            .map_err(|_| STAGING_ERROR)?;
+        writeln!(record, "{name}").map_err(|_| STAGING_ERROR)?;
+        record.sync_all().map_err(|_| STAGING_ERROR)?;
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(STAGED_FILE))
+            .map_err(|_| WRITE)?;
         file.write_all(replacement.as_bytes()).map_err(|_| WRITE)?;
+        #[cfg(not(windows))]
         if let Some(permissions) = &change.permissions {
             file.set_permissions(permissions.clone())
                 .map_err(|_| WRITE)?;
         }
         file.sync_all().map_err(|_| WRITE)?;
-        Ok(Some(path))
+        Ok(Some(index))
     }
 
-    fn publish(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
-        if !metadata(source)?.is_some_and(|info| info.is_file()) {
+    fn publish(&self, index: usize, change: &Change) -> Result<(), Error> {
+        let stage = &self.files[index];
+        check_directories(&stage.directory)?;
+        let source = stage.directory.join(STAGED_FILE);
+        if !regular_file(&source)? {
             return Err(WRITE);
         }
-        fs::rename(source, target).map_err(|_| WRITE)?;
-        self.files.retain(|path| path != source);
+        if change.original.is_some() {
+            #[cfg(windows)]
+            windows::replace_existing(&source, &change.path, &stage.directory.join(BACKUP_FILE))
+                .map_err(|_| WRITE)?;
+            #[cfg(not(windows))]
+            fs::rename(&source, &change.path).map_err(|_| WRITE)?;
+        } else {
+            move_new(&source, &change.path).map_err(|_| WRITE)?;
+        }
         Ok(())
     }
-}
 
-impl Drop for Staging<'_> {
-    fn drop(&mut self) {
-        for path in &self.files {
-            if check_directories(path.parent().unwrap()).is_ok()
-                && metadata(path).is_ok_and(|info| info.is_some_and(|info| info.is_file()))
-            {
-                let _ = fs::remove_file(path);
+    fn finish(self) -> Result<(), Error> {
+        let mut cleanup = Ok(());
+        for stage in &self.files {
+            // If writing the record failed, no instruction text was staged.
+            let result = match regular_file(&stage.directory.join(STAGE_RECORD)) {
+                Ok(false) => {
+                    let _ = fs::remove_dir(&stage.directory);
+                    Ok(())
+                }
+                Ok(true) => stage.recover(self.root),
+                Err(error) => Err(error),
+            };
+            if result.is_err() {
+                cleanup = result;
             }
         }
-        if self.created_github && check_directories(self.root).is_ok() {
-            let path = self.root.join(".github");
-            if metadata(&path).is_ok_and(|info| info.is_some_and(|info| info.is_dir())) {
-                // remove_dir only succeeds if nothing was published here.
-                let _ = fs::remove_dir(path);
+        for parent in self.created_parents.iter().rev() {
+            if check_directories(parent).is_ok() {
+                let _ = fs::remove_dir(parent);
             }
+        }
+        cleanup
+    }
+}
+
+fn create_stage_directory(git: &Path) -> Result<PathBuf, Error> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    check_directories(git)?;
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = git.join(format!("{STAGE_PREFIX}{}-{id}", std::process::id()));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(STAGING_ERROR),
         }
     }
 }
 
-fn create_temp(parent: &Path) -> Result<(PathBuf, File), Error> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    loop {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(".godd-unslop-{}-{id}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err(WRITE),
+fn check_volume(git: &Path, parent: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let device = |path| {
+            fs::metadata(path)
+                .map(|info| info.dev())
+                .map_err(|_| STAGING_ERROR)
+        };
+        if device(git)? != device(parent)? {
+            return Err(VOLUME_ERROR);
+        }
+    }
+    #[cfg(windows)]
+    if windows::volume(git).map_err(|_| STAGING_ERROR)?
+        != windows::volume(parent).map_err(|_| STAGING_ERROR)?
+    {
+        return Err(VOLUME_ERROR);
+    }
+    Ok(())
+}
+
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::move_new(source, target)
+    }
+    #[cfg(not(windows))]
+    {
+        // A hard link publishes complete bytes and fails if the name is already
+        // occupied. A stop before unlink is recovered from the stage record.
+        fs::hard_link(source, target)?;
+        fs::remove_file(source)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{Path, fs, io};
+    use std::{os::windows::ffi::OsStrExt, ptr};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            target: *const u16,
+            source: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut std::ffi::c_void,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+        fn MoveFileExW(source: *const u16, target: *const u16, flags: u32) -> i32;
+        fn GetVolumePathNameW(path: *const u16, volume: *mut u16, capacity: u32) -> i32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn wide_file(path: &Path) -> io::Result<Vec<u16>> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        // Canonicalizing the parent gives Win32 a verbatim path, including for
+        // long paths and UNC shares, without following the final file name.
+        Ok(wide(&fs::canonicalize(parent)?.join(name)))
+    }
+
+    pub(super) fn volume(path: &Path) -> io::Result<Vec<u16>> {
+        let path = wide(&fs::canonicalize(path)?);
+        let mut buffer = vec![0; 32_768];
+        // SAFETY: the path is NUL-terminated and buffer has capacity u16s.
+        let ok =
+            unsafe { GetVolumePathNameW(path.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+        result(ok)?;
+        buffer.truncate(
+            buffer
+                .iter()
+                .position(|&code| code == 0)
+                .unwrap_or(buffer.len()),
+        );
+        Ok(buffer)
+    }
+
+    pub(super) fn replace_existing(source: &Path, target: &Path, backup: &Path) -> io::Result<()> {
+        let source = wide_file(source)?;
+        let target = wide_file(target)?;
+        let backup = wide_file(backup)?;
+        // SAFETY: the three buffers are NUL-terminated. ReplaceFileW can leave
+        // the old file at backup even on failure. The stage record covers both
+        // normal errors and a process stop before recovery. Flags of zero tell
+        // Windows to report DACL/stream merge errors.
+        result(unsafe {
+            ReplaceFileW(
+                target.as_ptr(),
+                source.as_ptr(),
+                backup.as_ptr(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        })
+    }
+
+    pub(super) fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+        let source = wide_file(source)?;
+        let target = wide_file(target)?;
+        // SAFETY: both buffers are NUL-terminated. Zero flags forbid replacing
+        // an existing name or falling back to a copy across volumes.
+        result(unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) })
+    }
+
+    fn result(ok: i32) -> io::Result<()> {
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
         }
     }
 }
