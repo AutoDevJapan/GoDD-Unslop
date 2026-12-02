@@ -1,12 +1,17 @@
 use godd_unslop::{format_prose, repository_skill};
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 #[test]
 fn repository_prose_matches_the_local_formatter() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     if !root.join(".git").exists() {
-        // Source archives have no index. This test runs in a Git checkout.
+        // Source archives have no index. GitHub Actions must provide a checkout.
+        assert_ne!(
+            env::var("GITHUB_ACTIONS").as_deref(),
+            Ok("true"),
+            "GitHub Actions must check out the repository before testing its prose"
+        );
         return;
     }
 
@@ -14,7 +19,7 @@ fn repository_prose_matches_the_local_formatter() {
         .unwrap_or_else(|error| panic!("Could not check the GoDD Unslop instructions: {error}"));
     assert!(
         needs_install.is_empty(),
-        "Run godd-unslop install-repo to restore the project instructions: {needs_install:?}"
+        "Run cargo run --locked -- install-repo to refresh the project instructions: {needs_install:?}"
     );
 
     let mut git = Command::new("git");
@@ -23,7 +28,15 @@ fn repository_prose_matches_the_local_formatter() {
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .args(["ls-files", "--stage", "-z", "--", "*.md", "*.txt", "*.json"]);
+        .args([
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            ":(icase)*.md",
+            ":(icase)*.txt",
+            ":(icase)*.json",
+        ]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -50,10 +63,14 @@ fn repository_prose_matches_the_local_formatter() {
         if path == "docs/guide-examples/article.txt" {
             continue;
         }
-        let text = fs::read_to_string(root.join(path))
+        let file = Path::new(path);
+        let text = fs::read_to_string(root.join(file))
             .unwrap_or_else(|error| panic!("Cannot read {path} as UTF-8: {error}"));
         checked += 1;
-        if path.ends_with(".json") {
+        if file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
             let document: Value = serde_json::from_str(&text)
                 .unwrap_or_else(|error| panic!("Cannot read {path} as JSON: {error}"));
             check_json(&document, path, &mut findings);
@@ -72,7 +89,7 @@ fn repository_prose_matches_the_local_formatter() {
 
 fn check_json(value: &Value, location: &str, findings: &mut Vec<String>) {
     match value {
-        Value::String(text) if !is_original_example(location) => {
+        Value::String(text) if !is_literal_example(location) => {
             check_text(text, location, findings);
         }
         Value::Array(items) => {
@@ -82,6 +99,7 @@ fn check_json(value: &Value, location: &str, findings: &mut Vec<String>) {
         }
         Value::Object(fields) => {
             for (key, item) in fields {
+                let key = key.replace('~', "~0").replace('/', "~1");
                 check_json(item, &format!("{location}/{key}"), findings);
             }
         }
@@ -89,17 +107,29 @@ fn check_json(value: &Value, location: &str, findings: &mut Vec<String>) {
     }
 }
 
-// Preserve the literal inputs used to demonstrate findings and layout changes.
-fn is_original_example(location: &str) -> bool {
+// Preserve example inputs and the exact pairs used to demonstrate layout changes.
+fn is_literal_example(location: &str) -> bool {
     let Some(sample) = location.strip_prefix("docs/guide-examples/") else {
         return false;
     };
-    matches!(
-        sample,
-        "plan-request.json/text" | "rewrite-request.json/text" | "style-review-request.json/text"
-    ) || ((sample.starts_with("learn-request.json/examples/")
-        || sample.starts_with("style-review-request.json/profile/rules/"))
-        && sample.ends_with("/before"))
+    match sample.split('/').collect::<Vec<_>>().as_slice() {
+        [
+            "plan-request.json"
+            | "rewrite-request.json"
+            | "style-review-request.json"
+            | "recipient-request.json",
+            "text",
+        ] => true,
+        ["learn-request.json", "examples", index, "before" | "after"]
+        | [
+            "style-review-request.json",
+            "profile",
+            "rules",
+            index,
+            "before" | "after",
+        ] => index.parse::<usize>().is_ok(),
+        _ => false,
+    }
 }
 
 fn check_text(text: &str, location: &str, findings: &mut Vec<String>) {
