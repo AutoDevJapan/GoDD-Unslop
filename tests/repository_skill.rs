@@ -58,11 +58,29 @@ fn cli_can_install_and_uninstall_the_project_instructions() {
             .output()
             .unwrap()
     };
+    let missing = invoke(&root, &["install-repo", "--check"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let changes: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(changes["needs_changes"].as_array().unwrap().len(), 3);
+    assert!(!root.join(AGENTS).exists());
+
     let install = invoke(&root, &["install-repo"]);
     assert!(install.status.success(), "{:?}", install.stderr);
     let changes: serde_json::Value = serde_json::from_slice(&install.stdout).unwrap();
     assert_eq!(changes["changed"].as_array().unwrap().len(), 3);
     assert!(fs::read_to_string(root.join(AGENTS)).unwrap().contains(END));
+
+    let current = invoke(&root, &["install-repo", "--check"]);
+    assert_eq!(current.status.code(), Some(0));
+    fs::write(root.join(OVERRIDE), "Existing override").unwrap();
+    let stale = invoke(&root, &["install-repo", "--check"]);
+    assert_eq!(stale.status.code(), Some(1));
+    let changes: serde_json::Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(changes["needs_changes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(root.join(OVERRIDE)).unwrap(),
+        "Existing override"
+    );
 
     let invalid = invoke(&root, &["uninstall-repo", ".", "extra"]);
     assert_eq!(invalid.status.code(), Some(2));
@@ -74,6 +92,39 @@ fn cli_can_install_and_uninstall_the_project_instructions() {
     let changes: serde_json::Value = serde_json::from_slice(&uninstall.stdout).unwrap();
     assert_eq!(changes["changed"].as_array().unwrap().len(), 3);
     assert!(!root.join(AGENTS).exists());
+}
+
+#[test]
+fn preserves_a_tracked_symlink_in_a_checkout_without_symlinks() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    git(&root, &["init", "--quiet", "--template="]);
+    git(&root, &["config", "core.symlinks", "false"]);
+    fs::write(root.join(AGENTS), "existing-shared-rules.md").unwrap();
+    let blob = git(&root, &["hash-object", "-w", AGENTS]);
+    git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{},{AGENTS}", blob.trim()),
+        ],
+    );
+
+    for result in [
+        repository_skill::install(&root),
+        repository_skill::uninstall(&root),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("AGENTS.md"), "{error}");
+        assert!(error.contains("シンボリックリンク"), "{error}");
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(AGENTS)).unwrap(),
+        "existing-shared-rules.md"
+    );
+    assert!(!root.join(CLAUDE).exists());
 }
 
 #[test]
@@ -789,4 +840,124 @@ fn git(directory: &Path, args: &[&str]) -> String {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staging_preserves_unix_permissions_and_extended_attributes() {
+    use std::{
+        ffi::{CStr, c_char, c_int, c_void},
+        os::{
+            fd::AsRawFd,
+            unix::fs::{MetadataExt, PermissionsExt},
+        },
+    };
+
+    unsafe extern "C" {
+        fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, len: usize) -> isize;
+        fn fsetxattr(
+            fd: c_int,
+            name: *const c_char,
+            value: *const c_void,
+            len: usize,
+            flags: c_int,
+        ) -> c_int;
+    }
+
+    fn set_attr(path: &Path, name: &CStr, value: &[u8]) {
+        let file = fs::File::open(path).unwrap();
+        // SAFETY: the file, NUL-terminated name and value bytes live through the call.
+        let result = unsafe {
+            fsetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        assert_eq!(
+            result,
+            0,
+            "setattr {path:?}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    fn attr(path: &Path, name: &CStr) -> Vec<u8> {
+        let file = fs::File::open(path).unwrap();
+        let mut value = [0; 64];
+        // SAFETY: name is NUL-terminated and value has the supplied writable length.
+        let bytes = unsafe {
+            fgetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        assert!(
+            bytes >= 0,
+            "getattr {path:?}: {}",
+            std::io::Error::last_os_error()
+        );
+        value[..bytes as usize].to_vec()
+    }
+
+    fn acl(user: u32, owner_mode: u16) -> Vec<u8> {
+        // Linux POSIX ACL xattr version 2, with one named user and a mask.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, mode, id) in [
+            (1u16, owner_mode, u32::MAX),
+            (2, 4, user),
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(mode.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        acl
+    }
+
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let gitdir = root.join(".git");
+    let agents = root.join(AGENTS);
+    let direct = root.join("created-directly");
+    let default_acl = c"system.posix_acl_default";
+    let access_acl = c"system.posix_acl_access";
+    let notes = c"user.unslop-test-notes";
+    let owner = fs::metadata(&root).unwrap();
+    if owner.uid() == 0 {
+        std::os::unix::fs::chown(&root, None, Some(12345)).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o2770)).unwrap();
+    }
+    set_attr(&root, default_acl, &acl(12346, 7));
+    set_attr(&gitdir, default_acl, &acl(12347, 7));
+    fs::write(&direct, b"").unwrap();
+
+    let permissions = |file: &Path| {
+        let info = fs::metadata(file).unwrap();
+        (info.uid(), info.gid(), info.mode(), attr(file, access_acl))
+    };
+    repository_skill::install(&root).unwrap();
+    assert_eq!(permissions(&agents), permissions(&direct));
+    repository_skill::uninstall(&root).unwrap();
+    assert!(!agents.exists());
+
+    let original = b"# Existing rules\r\n";
+    fs::write(&agents, original).unwrap();
+    set_attr(&agents, access_acl, &acl(12348, 6));
+    set_attr(&agents, notes, b"Existing notes");
+    let original_permissions = permissions(&agents);
+    repository_skill::install(&root).unwrap();
+    assert!(fs::read_to_string(&agents).unwrap().contains(END));
+    assert_eq!(permissions(&agents), original_permissions);
+    assert_eq!(attr(&agents, notes), b"Existing notes");
+    repository_skill::uninstall(&root).unwrap();
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(permissions(&agents), original_permissions);
+    assert_eq!(attr(&agents, notes), b"Existing notes");
 }
