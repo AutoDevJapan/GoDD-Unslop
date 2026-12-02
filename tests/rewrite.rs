@@ -70,6 +70,10 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
         ("## 結果は“保留”", "## 結果は“承認済み”"),
         ("## 結果は\"保留\"", "## 結果は\"承認済み\""),
         ("## 結果は<q>保留</q>", "## 結果は<q>承認済み</q>"),
+        (
+            "## 画面は24\"\n\n## 結果は\"保留\"",
+            "## 画面は24\"\n\n## 結果は\"承認済み\"",
+        ),
     ] {
         let request = json!({"text":before,"question":"結果と必要な手順は？"});
         assert!(finish(&request, before).is_ok(), "{before}");

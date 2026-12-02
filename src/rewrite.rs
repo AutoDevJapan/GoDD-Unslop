@@ -140,6 +140,10 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
     let mut in_code_block = false;
     for (event, mut range) in parser.into_offset_iter() {
         let kind = match event {
+            Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item) => {
+                html_quotes.clear();
+                continue;
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code_block = true;
                 if kind == CodeBlockKind::Indented {
@@ -183,7 +187,7 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
         out.push((kind, source(range)));
     }
     out.extend(
-        crate::quote_ranges_in_prose(text, &prose, true, true)
+        crate::quote_ranges_in_prose(text, &prose, true, false, true)
             .into_iter()
             .map(|range| (LiteralKind::Quote, &text[range])),
     );

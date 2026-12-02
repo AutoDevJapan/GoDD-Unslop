@@ -95,7 +95,7 @@ fn quote_ranges_with_ascii(
     prose: &[Range<usize>],
     include_ascii: bool,
 ) -> Vec<Range<usize>> {
-    quote_ranges_in_prose(text, prose, include_ascii, false)
+    quote_ranges_in_prose(text, prose, include_ascii, false, false)
 }
 
 static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -123,6 +123,7 @@ fn quote_ranges_in_prose(
     prose: &[Range<usize>],
     include_ascii: bool,
     across_paragraphs: bool,
+    use_typographic_quotes: bool,
 ) -> Vec<Range<usize>> {
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut open = Vec::new();
@@ -177,7 +178,7 @@ fn quote_ranges_in_prose(
                 // Only prose delimiters form quotes. Inline code, links and
                 // headings may contain bracket examples without opening one.
                 let source = &text[range.clone()];
-                let entity = across_paragraphs
+                let entity = use_typographic_quotes
                     .then(|| ENTITY_QUOTE.find(source))
                     .flatten()
                     .filter(|item| item.start() == 0 && item.end() == source.len());
@@ -195,7 +196,7 @@ fn quote_ranges_in_prose(
                         continue;
                     }
                     let word_character = |ch: char| {
-                        if across_paragraphs {
+                        if use_typographic_quotes {
                             ch.is_ascii_alphanumeric()
                         } else {
                             ch.is_alphanumeric()
@@ -214,10 +215,10 @@ fn quote_ranges_in_prose(
                         '』' => (1, false),
                         '"' if include_ascii => (2, open_counts[2] == 0),
                         '\'' if include_ascii => (3, open_counts[3] == 0),
-                        '“' if across_paragraphs => (4, true),
-                        '”' if across_paragraphs => (4, false),
-                        '‘' if across_paragraphs => (5, true),
-                        '’' if across_paragraphs => (5, false),
+                        '“' if use_typographic_quotes => (4, true),
+                        '”' if use_typographic_quotes => (4, false),
+                        '‘' if use_typographic_quotes => (5, true),
+                        '’' if use_typographic_quotes => (5, false),
                         _ => continue,
                     };
                     if opening {
