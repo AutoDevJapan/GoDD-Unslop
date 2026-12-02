@@ -475,6 +475,35 @@ fn adds_a_short_rule_without_truncating_existing_instructions() {
 }
 
 #[test]
+fn refuses_to_truncate_a_codex_instruction_in_a_subdirectory() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    git(&root, &["init", "--quiet", "--template="]);
+    let child = root.join("docs");
+    fs::create_dir(&child).unwrap();
+    let base = "x".repeat(22_500);
+    fs::write(root.join(AGENTS), &base).unwrap();
+    fs::write(child.join(AGENTS), "x".repeat(10_000)).unwrap();
+    let error = repository_skill::check(&root).unwrap_err().to_string();
+    assert!(
+        error.contains("docs/AGENTS.md") || error.contains(r"docs\AGENTS.md"),
+        "{error}"
+    );
+    assert!(error.contains("32 KiB"));
+    assert!(repository_skill::install(&root).is_err());
+    assert_eq!(fs::read_to_string(root.join(AGENTS)).unwrap(), base);
+    assert!(!root.join(CLAUDE).exists());
+
+    fs::write(child.join(OVERRIDE), "Use this instead").unwrap();
+    repository_skill::install(&root).unwrap();
+    assert!(
+        fs::read_to_string(root.join(AGENTS))
+            .unwrap()
+            .ends_with(&base)
+    );
+}
+
+#[test]
 fn refuses_a_near_match_for_a_host_instruction_path() {
     let sandbox = Sandbox::new();
     let root = sandbox.repo();
@@ -960,4 +989,70 @@ fn staging_preserves_unix_permissions_and_extended_attributes() {
     assert_eq!(fs::read(&agents).unwrap(), original);
     assert_eq!(permissions(&agents), original_permissions);
     assert_eq!(attr(&agents, notes), b"Existing notes");
+}
+
+#[cfg(windows)]
+#[test]
+fn new_windows_instruction_file_inherits_the_destination_acl() {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let icacls = |path: &str, args: &[&str]| {
+        let result = Command::new("icacls.exe")
+            .current_dir(&root)
+            .arg(path)
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    icacls(".git", &["/deny", "*S-1-5-7:(OI)(CI)(RD)"]);
+    fs::write(root.join("reference.md"), "").unwrap();
+    fs::write(root.join(".git/reference.md"), "").unwrap();
+    let acl = |path: &str, receipt: &str| {
+        let receipt = sandbox.0.join(receipt);
+        icacls(path, &["/save", &normal_windows_path(&receipt)]);
+        let bytes = fs::read(receipt).unwrap();
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let utf16: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+        String::from_utf16(&utf16)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .expect("saved DACL")
+            .to_owned()
+    };
+    let expected = acl("reference.md", "worktree.acl");
+    assert_ne!(acl(".git\\reference.md", "git.acl"), expected);
+
+    repository_skill::install(&root).unwrap();
+    assert_eq!(acl(AGENTS, "installed.acl"), expected);
+    assert!(fs::read_to_string(root.join(AGENTS)).unwrap().contains(END));
+}
+
+#[cfg(windows)]
+#[test]
+fn uninstall_leaves_streams_added_to_an_installer_created_file() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.repo();
+    let agents = root.join(AGENTS);
+    let notes = root.join("AGENTS.md:unslop-test-notes");
+    let claude = root.join(CLAUDE);
+    let empty_stream = root.join(format!("{CLAUDE}:unslop-test-empty"));
+    repository_skill::install(&root).unwrap();
+    fs::write(&notes, b"User-added notes").unwrap();
+    fs::write(&empty_stream, b"").unwrap();
+
+    let changed = repository_skill::uninstall(&root).unwrap();
+    assert!(changed.contains(&agents));
+    assert!(changed.contains(&claude));
+    assert_eq!(fs::read(&agents).unwrap(), b"");
+    assert_eq!(fs::read(&notes).unwrap(), b"User-added notes");
+    assert_eq!(fs::read(&claude).unwrap(), b"");
+    assert_eq!(fs::read(&empty_stream).unwrap(), b"");
+    assert!(!root.join(COPILOT).exists());
+    assert!(repository_skill::uninstall(&root).unwrap().is_empty());
 }
