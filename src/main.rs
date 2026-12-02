@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     io::{self, Read},
+    path::Path,
     process::ExitCode,
 };
 
@@ -24,7 +26,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     let command = args.first().map(String::as_str).unwrap_or("help");
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "godd-unslop --version\ngodd-unslop analyze|plan|features [FILE|-] [--json] [--strict]\ngodd-unslop compare ORIGINAL REWRITE [--json] [--strict]\ngodd-unslop style-learn|style-review [JSON_FILE|-]\ngodd-unslop dispatch [JSON_FILE|-]\ngodd-unslop rewrite [JSON_FILE|-]\ngodd-unslop install-skill SKILLS_ROOT\ngodd-unslop relationship-put [JSON_FILE|-]\ngodd-unslop relationship-get|relationship-delete ID\ngodd-unslop relationship-list\ngodd-unslop rewrite-for|context-for ID [JSON_FILE|-]\ngodd-unslop serve\nファイルを省略すると、標準入力から読み込みます。\nfeaturesで機能の一覧だけを表示する場合は、--catalogを指定してください。\n\n終了コード\n  0  正常に終了しました。\n  1  --strict を指定したときに、指摘または比較の差分がありました。\n  2  入力に誤りがあるか、実行に失敗しました。"
+            "godd-unslop --version\ngodd-unslop analyze|plan|features [FILE|-] [--json] [--strict]\ngodd-unslop compare ORIGINAL REWRITE [--json] [--strict]\ngodd-unslop style-learn|style-review [JSON_FILE|-]\ngodd-unslop dispatch [JSON_FILE|-]\ngodd-unslop rewrite [JSON_FILE|-]\ngodd-unslop install-skill SKILLS_ROOT\ngodd-unslop install-repo [REPOSITORY]\ngodd-unslop uninstall-repo [REPOSITORY]\ngodd-unslop relationship-put [JSON_FILE|-]\ngodd-unslop relationship-get|relationship-delete ID\ngodd-unslop relationship-list\ngodd-unslop rewrite-for|context-for ID [JSON_FILE|-]\ngodd-unslop serve\nファイルを省略すると、標準入力から読み込みます。\ninstall-repo と uninstall-repo は、パスを省略すると現在のフォルダーを使います。\nfeaturesで機能の一覧だけを表示する場合は、--catalogを指定してください。\n\n終了コード\n  0  正常に終了しました。\n  1  --strict を指定したときに、指摘または比較の差分がありました。\n  2  入力に誤りがあるか、実行に失敗しました。"
         );
         return Ok(0);
     }
@@ -158,8 +160,9 @@ fn run(args: Vec<String>) -> Result<u8, String> {
 }
 fn main() -> ExitCode {
     let mut raw_args = std::env::args_os().skip(1);
-    if raw_args
-        .next()
+    let first = raw_args.next();
+    if first
+        .as_ref()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
         if raw_args.next().is_some() {
@@ -168,6 +171,32 @@ fn main() -> ExitCode {
         }
         println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if let Some(command @ ("install-repo" | "uninstall-repo")) =
+        first.as_deref().and_then(OsStr::to_str)
+    {
+        let root = raw_args.next();
+        if raw_args.next().is_some() {
+            eprintln!("使い方: godd-unslop {command} [REPOSITORY]");
+            return ExitCode::from(2);
+        }
+        let root = root.as_deref().map_or(Path::new("."), Path::new);
+        let result = if command == "install-repo" {
+            godd_unslop::repository_skill::install(root)
+        } else {
+            godd_unslop::repository_skill::uninstall(root)
+        };
+        return match result {
+            Ok(paths) => {
+                let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+                println!("{}", json!({"changed": paths}));
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::from(2)
+            }
+        };
     }
     run_application()
 }
