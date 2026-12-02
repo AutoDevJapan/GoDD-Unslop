@@ -1,6 +1,101 @@
 use godd_unslop::rewrite::{finish, prepare};
 use serde_json::json;
 #[test]
+fn reply_rewrite_checks_what_the_question_asks() {
+    let question = "明日の東京都の天気を教えて";
+    let answer = "明日の東京都は晴れ。最高15℃、最低7℃、降水確率10%です。";
+    let draft = format!("{answer}\n\n## 傘の目安\n\n- 降水確率40%以上を目安にしてください。");
+    let request = json!({"text":draft,"question":question});
+
+    let prompt = prepare(&request).unwrap();
+    let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
+    assert!(guidance.contains("段落ごと省く"));
+    assert!(guidance.contains("答えに必要な条件"));
+    assert!(guidance.contains("詳しい説明を求められた場合"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(payload).unwrap(),
+        request
+    );
+    let result = finish(&request, answer).unwrap();
+    assert_eq!(result["rewritten_text"], answer);
+    assert_eq!(result["comparison"]["numeric_fragments_changed"], true);
+    let general = json!({"text":draft,"context":{"purpose":"文書を読みやすくする"}});
+    let general_prompt = prepare(&general).unwrap();
+    assert!(!general_prompt.contains("明日の東京都の天気を教えて"));
+    assert!(finish(&general, answer).is_err());
+}
+
+#[test]
+fn reply_rewrite_protects_references_quotes_and_code() {
+    let answer = "## 「運用の条件」\n\n> 原文の注意\n\n条件は「3回だけ」です。[手順][ref] と `run --dry` を確認。\n\n[ref]: /docs";
+    let draft = format!("{answer}\n\n## 補足\n\n- 一般的な説明です。");
+    let request = json!({
+        "text":draft,
+        "question":"手順と条件を教えて",
+        "preserve":["条件"],
+    });
+    assert!(finish(&request, answer).is_ok());
+    for (before, after) in [
+        ("運用の条件", "運用の注意"),
+        ("原文の注意", "別の注意"),
+        ("3回だけ", "4回だけ"),
+        ("手順][ref", "手順][other"),
+        ("[ref]: /docs", "[ref]: /other"),
+        ("run --dry", "run --apply"),
+        ("条件は", "実行は"),
+    ] {
+        assert!(finish(&request, &answer.replace(before, after)).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
+    for (before, after) in [
+        (
+            "実行例です。\n\n    first();\n    second();",
+            "実行例です。\n\nfirst();\nsecond();",
+        ),
+        (
+            "実行例です。\n\n      first();\n      second();",
+            "- 実行例です。\n\n      first();\n      second();",
+        ),
+        (
+            "条件と[資料][ref]を確認してください。\n\n[ref]: /handbook",
+            "条件と[資料][ref]を確認してください。\n[ref]: /handbook",
+        ),
+        (
+            "---\nstatus: pending\n---\n\n本文です。",
+            "```yaml\n---\nstatus: pending\n---\n```\n\n本文です。",
+        ),
+        ("## 結果は“保留”", "## 結果は“承認済み”"),
+        ("## 結果は\"保留\"", "## 結果は\"承認済み\""),
+        ("## 結果は<q>保留</q>", "## 結果は<q>承認済み</q>"),
+        (
+            "## 画面は24\"\n\n## 結果は\"保留\"",
+            "## 画面は24\"\n\n## 結果は\"承認済み\"",
+        ),
+        (
+            "## 画面は24\"、結果は\"保留\"",
+            "## 画面は24\"、結果は\"承認済み\"",
+        ),
+        ("結果は\"24\"です。", "結果は\"25\"です。"),
+    ] {
+        let request = json!({"text":before,"question":"結果と必要な手順は？"});
+        assert!(finish(&request, before).is_ok(), "{before}");
+        assert!(finish(&request, after).is_err(), "{before} -> {after}");
+    }
+}
+
+#[test]
+fn reply_question_accepts_a_long_question_and_rejects_blank_or_invalid_input() {
+    let question = "質問の条件を満たしてください。".repeat(30);
+    assert!(prepare(&json!({"text":"回答","question":question})).is_ok());
+    for invalid in [json!(" "), json!(42), json!("あ".repeat(50_000))] {
+        assert!(prepare(&json!({"text":"回答","question":invalid})).is_err());
+    }
+}
+
+#[test]
 fn rewrite_contract_and_meaning_warnings() {
     let request = json!({"text":"AutoDevJapanは3回失敗した場合だけ停止し、成功時は停止しない。","preserve":["AutoDevJapan"]});
     let prompt = prepare(&request).unwrap();

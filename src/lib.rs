@@ -95,7 +95,7 @@ fn quote_ranges_with_ascii(
     prose: &[Range<usize>],
     include_ascii: bool,
 ) -> Vec<Range<usize>> {
-    quote_ranges_in_prose(text, prose, include_ascii, false)
+    quote_ranges_in_prose(text, prose, include_ascii, false, false)
 }
 
 static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -123,6 +123,7 @@ fn quote_ranges_in_prose(
     prose: &[Range<usize>],
     include_ascii: bool,
     across_paragraphs: bool,
+    use_typographic_quotes: bool,
 ) -> Vec<Range<usize>> {
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut open = Vec::new();
@@ -177,7 +178,7 @@ fn quote_ranges_in_prose(
                 // Only prose delimiters form quotes. Inline code, links and
                 // headings may contain bracket examples without opening one.
                 let source = &text[range.clone()];
-                let entity = across_paragraphs
+                let entity = use_typographic_quotes
                     .then(|| ENTITY_QUOTE.find(source))
                     .flatten()
                     .filter(|item| item.start() == 0 && item.end() == source.len());
@@ -190,12 +191,23 @@ fn quote_ranges_in_prose(
                     let at = range.start + offset;
                     let c = quoted.unwrap_or(c);
                     let end = at + entity.map_or(c.len_utf8(), |item| item.len());
+                    if use_typographic_quotes
+                        && !across_paragraphs
+                        && c == '"'
+                        && open_counts[2] == 0
+                        && text[..at].chars().next_back().is_some_and(|previous| {
+                            previous.is_ascii_digit() || ('０'..='９').contains(&previous)
+                        })
+                    {
+                        // A measurement mark after a number cannot open a quotation.
+                        continue;
+                    }
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
                     }
                     let word_character = |ch: char| {
-                        if across_paragraphs {
+                        if use_typographic_quotes {
                             ch.is_ascii_alphanumeric()
                         } else {
                             ch.is_alphanumeric()
@@ -214,10 +226,10 @@ fn quote_ranges_in_prose(
                         '』' => (1, false),
                         '"' if include_ascii => (2, open_counts[2] == 0),
                         '\'' if include_ascii => (3, open_counts[3] == 0),
-                        '“' if across_paragraphs => (4, true),
-                        '”' if across_paragraphs => (4, false),
-                        '‘' if across_paragraphs => (5, true),
-                        '’' if across_paragraphs => (5, false),
+                        '“' if use_typographic_quotes => (4, true),
+                        '”' if use_typographic_quotes => (4, false),
+                        '‘' if use_typographic_quotes => (5, true),
+                        '’' if use_typographic_quotes => (5, false),
                         _ => continue,
                     };
                     if opening {
@@ -270,6 +282,13 @@ fn kanji_run_re() -> &'static regex::Regex {
 
 /// CommonMark provides source ranges. Code, links, quotations and headings are not edited.
 fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
+    prose_ranges_with_headings(text, false)
+}
+
+fn prose_ranges_with_headings(
+    text: &str,
+    include_headings: bool,
+) -> (Vec<Range<usize>>, usize, usize, usize) {
     let mut ranges = Vec::new();
     let prefix_bytes = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
@@ -287,7 +306,7 @@ fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
                 | Tag::MetadataBlock(_) => excluded += 1,
                 Tag::Heading { .. } => {
                     headings += 1;
-                    excluded += 1;
+                    excluded += usize::from(!include_headings);
                 }
                 Tag::List(_) => lists += 1,
                 Tag::Strong => strong += 1,
@@ -298,9 +317,11 @@ fn prose_ranges(text: &str) -> (Vec<Range<usize>>, usize, usize, usize) {
                 | TagEnd::BlockQuote(_)
                 | TagEnd::Link
                 | TagEnd::Image
-                | TagEnd::MetadataBlock(_)
-                | TagEnd::Heading(_),
+                | TagEnd::MetadataBlock(_),
             ) => excluded = excluded.saturating_sub(1),
+            Event::End(TagEnd::Heading(_)) if !include_headings => {
+                excluded = excluded.saturating_sub(1)
+            }
             Event::Text(_) if excluded == 0 => {
                 ranges.push(range.start + prefix_bytes..range.end + prefix_bytes)
             }
@@ -528,6 +549,7 @@ pub fn plan(text: &str, context: &str) -> Result<Value, Error> {
             "元の事実、数量、日時、期限、条件、例外、否定、比較の向き、確かさ、依頼や決定の強さを控える。",
             "指摘された箇所の前後を読む。\n理解を妨げる表現を直し、自然な表現は残す。\n同じ説明や長い前置きは、事実や条件を落とさずに短くまとめてよい。",
             "読み手が知りたい結果や必要な操作を先に伝え、分かる範囲で主語と動作を具体的に示す。",
+            "元の質問が分かる場合は、答える範囲を照らし合わせる。質問に答えない段落や頼まれていない助言を省き、答えに必要な条件や注意は残す。",
             "分からない主体や理由、架空の実績や経験を補わず、未確定の点はそのまま示す。",
             "敬語かため口かで良し悪しを判断しない。\n日本語の本文は、原則として句点「。」のあとで改行する。\n一続きで読む意味がある短い文は同じ行に置いてよい。\n補足は次の行に置き、必要なら「※」を付ける。\n別の話題に移るところで空行を入れる。\n意味のある段落の切れ目や箇条書きは元の形を優先する。",
             "コード、URL、引用、名前、正確な値を保ったうえで、改稿と原文を見比べて意味の変化を確認する。"
@@ -600,7 +622,9 @@ pub fn dispatch(input: &Value) -> Result<Value, Error> {
         .and_then(Value::as_str)
         .ok_or(Error("action に操作名を文字列で指定してください。"))?;
     let fields: &[&str] = match action {
-        "rewrite" => &["action", "text", "profile", "preserve", "context"],
+        "rewrite" => &[
+            "action", "text", "profile", "preserve", "context", "question",
+        ],
         "analyze" => &["action", "text"],
         "compare" => &["action", "original", "rewrite"],
         "plan" => &["action", "text", "context"],
