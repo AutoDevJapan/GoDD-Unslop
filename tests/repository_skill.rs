@@ -473,6 +473,14 @@ fn installs_a_startup_rule_without_altering_existing_path_scoped_rules() {
     );
     assert_eq!(fs::read_to_string(root.join(CLAUDE)).unwrap(), scoped);
     assert!(!root.join(CLAUDE_STARTUP).exists());
+
+    let different_case = root.join(".claude/rules/GoDD-Unslop.md");
+    fs::remove_file(root.join(CLAUDE)).unwrap();
+    fs::write(&different_case, scoped).unwrap();
+    let error = repository_skill::install(&root).unwrap_err().to_string();
+    assert!(error.contains("大文字"), "{error}");
+    assert_eq!(fs::read_to_string(different_case).unwrap(), scoped);
+    assert!(!root.join(CLAUDE_STARTUP).exists());
 }
 
 #[test]
