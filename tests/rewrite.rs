@@ -105,6 +105,7 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
     for extra in [
         "参照先は Users' Guide です。",
         "参照先は Users’ Guide です。",
+        "参照先は Users'。",
         "棚は6'です。",
         "棚は６'です。",
     ] {
@@ -115,6 +116,17 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
             finish(&request, &draft.replace("保留", "承認済み")).is_err(),
             "{extra}"
         );
+    }
+}
+
+#[test]
+fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
+    for quote in ["BGM'春の海'を流します。", "BGM\"春の海\"を流します。"] {
+        let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"結果を教えて"});
+        let changed = quote.replace("春の海", "夏の海");
+        assert!(finish(&request, quote).is_ok(), "{quote}");
+        assert!(finish(&request, &changed).is_err(), "{quote}");
     }
 }
 

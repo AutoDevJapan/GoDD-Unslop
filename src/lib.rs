@@ -211,19 +211,21 @@ fn quote_ranges_in_prose(
                     }
                     if scope == QuoteScope::ConsecutiveParagraphs {
                         let previous = text[..at].chars().next_back();
+                        let next = text[end..].chars().next();
+                        let follows_number = previous.is_some_and(|prev| {
+                            prev.is_ascii_digit() || ('０'..='９').contains(&prev)
+                        });
                         let ambiguous_opening = match c {
-                            '"' => {
-                                open_counts[2] == 0
-                                    && previous.is_some_and(|prev| {
-                                        prev.is_ascii_digit() || ('０'..='９').contains(&prev)
-                                    })
-                            }
+                            '"' => open_counts[2] == 0 && follows_number,
                             '\'' => {
                                 open_counts[3] == 0
-                                    && previous.is_some_and(|prev| {
-                                        prev.is_ascii_alphanumeric()
-                                            || ('０'..='９').contains(&prev)
-                                    })
+                                    && (follows_number
+                                        || (previous
+                                            .is_some_and(|prev| prev.is_ascii_alphabetic())
+                                            && next.is_none_or(|next| {
+                                                next.is_whitespace()
+                                                    || ".,!?;:。、，．！？".contains(next)
+                                            })))
                             }
                             _ => false,
                         };
