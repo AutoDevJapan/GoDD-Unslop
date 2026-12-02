@@ -1,6 +1,27 @@
 use godd_unslop::rewrite::{finish, prepare};
 use serde_json::json;
 #[test]
+fn reply_rewrite_checks_what_the_question_asks() {
+    let question = "明日の東京都の天気を教えて";
+    let answer = "明日の東京都は晴れ。最高15℃、最低7℃、降水確率10%です。";
+    let draft = format!("{answer}\n\n傘を持つか迷ったら、降水確率40%以上を目安にしてください。");
+    let request = json!({"text":draft,"context":{"purpose":question}});
+
+    let prompt = prepare(&request).unwrap();
+    let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
+    assert!(guidance.contains("段落ごと省く"));
+    assert!(guidance.contains("答えに必要な条件"));
+    assert!(guidance.contains("詳しい説明を求められた場合"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(payload).unwrap(),
+        request
+    );
+    let result = finish(&request, answer).unwrap();
+    assert_eq!(result["rewritten_text"], answer);
+    assert_eq!(result["comparison"]["numeric_fragments_changed"], true);
+}
+
+#[test]
 fn rewrite_contract_and_meaning_warnings() {
     let request = json!({"text":"AutoDevJapanは3回失敗した場合だけ停止し、成功時は停止しない。","preserve":["AutoDevJapan"]});
     let prompt = prepare(&request).unwrap();

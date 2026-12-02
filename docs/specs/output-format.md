@@ -16,6 +16,8 @@ godd-unslop format report.md
 
 入力ファイルは読み取り専用で開きます。`-` を指定するか、ファイル名を省略すると、標準入力から読み取ります。入力上限は UTF-8 で 2 MiB です。
 
+質問に合わせて回答の範囲を見直すときは、`godd-unslop rewrite` の `context.purpose` に元の質問を渡します。補正済みの本文には、質問に答えるための条件や注意を残します。`format` が受け取るのは本文だけです。
+
 ## Claude Code
 
 使用中の Claude Code が `MessageDisplay` に対応していれば、返信を表示するときに補正できます。 [MessageDisplay](https://code.claude.com/docs/en/hooks#messagedisplay)

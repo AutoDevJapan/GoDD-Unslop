@@ -14,6 +14,9 @@ fn section(name: &str) -> String {
 pub(crate) fn version_wording_guidance() -> String {
     section("version-wording")
 }
+pub(crate) fn answer_scope_guidance() -> String {
+    section("answer-scope")
+}
 /// Line-break and blank-line guidance shared by the Skill and the rewrite prompt.
 pub fn layout_guidance() -> String {
     section("layout")
