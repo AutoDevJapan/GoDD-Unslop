@@ -1,4 +1,4 @@
-//! Practical Japanese writing feedback. Rules are review prompts, not authorship tests.
+//! Find passages in Japanese prose for the writer to review.
 mod format;
 pub mod relationships;
 pub mod repository_skill;
@@ -76,7 +76,7 @@ pub struct Analysis {
 
 fn check(text: &str) -> Result<(), Error> {
     if text.len() > MAX_TEXT_BYTES {
-        Err(Error("文章はUTF-8で128KiBまでです。"))
+        Err(Error("入力する文章は UTF-8 で128KiB以内にしてください。"))
     } else {
         Ok(())
     }
@@ -395,8 +395,8 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
                     add(
                         r.start + at..r.start + at + marker.len(),
                         "reader.status_alignment",
-                        "完了と示した範囲に、残っている作業が含まれていないか確認してください。",
-                        "完了条件を満たした範囲と、残っている作業を分けて状態を示してください。",
+                        "完了と書いた範囲に、残っている作業が含まれていないか確認してください。",
+                        "終わった作業と残っている作業が分かるように、状態と本文をそろえてください。",
                     );
                 }
             }
@@ -409,8 +409,8 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
             add(
                 range.start + m.start()..range.start + m.end(),
                 "reader.noun_relationship",
-                "漢字が長く続いているため、名前や専門語なのか、動作を名詞で重ねた説明なのかを確認してください。",
-                "名前は保ち、動作の説明なら確定した主語と動詞で書けるか確認してください。",
+                "漢字が長く続いています。名称や専門用語か、名詞を重ねて動作を説明している箇所かを確認してください。",
+                "名称は保ってください。動作の説明なら、誰が何をするか分かっている範囲で動詞を使って書けます。",
             );
         }
         for m in identifiers().find_iter(s) {
@@ -418,8 +418,8 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
                 add(
                     range.start + m.start()..range.start + m.end(),
                     "reader.identifier_meaning",
-                    "短い説明で内部の番号を使っているため、読み手がその番号から内容を理解できるか確認してください。",
-                    "参照番号を残しても、何を選ぶか、何が起きるかを具体的に添えてください。",
+                    "短い説明に内部の番号があります。読み手に何を指すか伝わるか確認してください。",
+                    "参照番号に加え、何を選ぶか、選ぶと何が起きるかを添えてください。",
                 );
             }
         }
@@ -437,7 +437,7 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
             add(
                 range.clone(),
                 "reader.noun_relationship",
-                "名詞同士の関係を理解するために、読み戻す必要がないか確認してください。",
+                "名詞が続いています。前に戻って読み直さなくても、それぞれの関係が分かるか確認してください。",
                 "確定している主体と動作を動詞で書けるか確認し、名前や引用は変えないでください。",
             );
         }
@@ -457,7 +457,7 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
                 add(
                     range.start + at..range.start + at + unit.len(),
                     "reader.long_relationship",
-                    "長い文の中で条件と動作の対応を追えるか確認します。",
+                    "長い文です。どの条件で何が起きるか、読んで分かるか確認してください。",
                     "意味のつながる語句や節を保ち、話題や主体が変わる箇所で区切れるか確認してください。\n文字数だけを理由に分割したり、情報を削ったりしないでください。",
                 );
             }
@@ -470,7 +470,7 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
         add(
             r.clone(),
             "reader.result_location",
-            "結果や依頼より先に背景が続いていないか確認します。",
+            "背景から始まっています。結果や依頼を知りたい読み手が、そこまでたどり着けるか確認してください。",
             "読み手が知りたい結果や必要な操作を先に置けるか確認し、理解に欠かせない前提は保ってください。",
         );
     }
@@ -511,7 +511,7 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
         findings,
         findings_limited: limited,
         interpretation:
-            "指摘を手がかりに、文脈と読み手の負担を確認してください。\n作者が人間かAIか、意味が正しいかを確定する結果ではありません。"
+            "指摘された箇所の前後を読み、読み手が迷うところを見直してください。\n書き手が人間かAIかの判定や、内容の正しさの確認には使えません。"
                 .into(),
     })
 }
@@ -524,12 +524,12 @@ pub fn plan(text: &str, context: &str) -> Result<Value, Error> {
     let report = analyze(text)?;
     Ok(
         json!({"original":text,"context":context,"analysis":report,"performs_rewrite":false,"steps":[
-            "読み手、文章の目的、伝える結果、求める操作を提供された情報から確認する。",
+            "渡された資料を読み、誰に何を知らせ、何を頼むのかを確かめる。",
             "元の事実、数量、期限、条件、例外、否定、比較の向き、確かさ、依頼や決定の強さを控える。",
             "指摘された箇所の前後を読み、理解を妨げる表現だけを直して自然な表現は残す。",
             "読み手が知りたい結果や必要な操作を先に伝え、分かる範囲で主語と動作を具体的に示す。",
             "分からない主体や理由、架空の実績や経験を補わず、未確定の点はそのまま示す。",
-            "敬語かため口かは評価せず、言葉や文節、節や連の意味のつながりを保つ。\n同じ話題の中の意味のまとまりは改行で区切り、話題が変わる距離は空行で示す。\n句点があるだけで機械的に区切ったり、すべてを一つにまとめたりせず、原文の段落を必要なく減らさない。",
+            "敬語かため口かで良し悪しを判断しない。意味のつながる語句や文は一緒に書く。\n同じ話題の補足は改行し、別の話題に移るときは空行を入れる。\n句点だけを基準に分けたり、段落を必要なくまとめたりしない。",
             "コード、URL、引用、名前、正確な値を保ったうえで、改稿と原文を見比べて意味の変化を確認する。"
         ]}),
     )
@@ -587,18 +587,18 @@ pub fn compare(original: &str, rewrite: &str) -> Result<Value, Error> {
         json!({"changed":original != rewrite,"changed_region":{"original_start":locate(original,prefix),"original_end":locate(original,o_end),"rewrite_start":locate(rewrite,prefix),"rewrite_end":locate(rewrite,r_end)},
         "numeric_fragments_changed":numeric_fragments(original)!=numeric_fragments(rewrite),"numeric_fragments_original":numeric_fragments(original),"numeric_fragments_rewrite":numeric_fragments(rewrite),
         "listed_marker_counts_changed":meaning_markers(original)!=meaning_markers(rewrite),"original_markers":meaning_markers(original),"rewrite_markers":meaning_markers(rewrite),
-        "comparison_scope":"数字や漢数字と、その直後にある対応済みの単位・比較語を出現順に照合します。\n数量表現を網羅するものではなく、列挙した語の件数から意味が保たれたとも判定できません。",
-        "original_analysis":analyze(original)?,"rewrite_analysis":analyze(rewrite)?,"semantic_equality":"not_established","review":"差分は、変更箇所をすべて含む一つの範囲として示します。\n語の数が同じでも条件や主体が変わることがあるため、原文と改稿の全文を照合してください。"}),
+        "comparison_scope":"数字や漢数字を抜き出し、対応する単位や「以上」などが直後にあれば一緒に比べます。比べる順序は文章に出てくる順です。\n対象外の数量表現もあります。語の件数だけでは意味が保たれたかは分かりません。",
+        "original_analysis":analyze(original)?,"rewrite_analysis":analyze(rewrite)?,"semantic_equality":"not_established","review":"最初に変わった箇所から、最後に変わった箇所までを一つの範囲で示します。\n語の数が同じでも条件や主体が変わることがあるため、原文と改稿の全文を読み比べてください。"}),
     )
 }
 pub fn dispatch(input: &Value) -> Result<Value, Error> {
     let obj = input
         .as_object()
-        .ok_or(Error("入力にはJSONオブジェクトを指定してください。"))?;
+        .ok_or(Error("入力には JSON オブジェクトを指定してください。"))?;
     let action = obj
         .get("action")
         .and_then(Value::as_str)
-        .ok_or(Error("actionを指定してください。"))?;
+        .ok_or(Error("action に操作名を文字列で指定してください。"))?;
     let fields: &[&str] = match action {
         "rewrite" => &["action", "text", "profile", "preserve", "context"],
         "analyze" => &["action", "text"],
@@ -607,10 +607,10 @@ pub fn dispatch(input: &Value) -> Result<Value, Error> {
         "features" => &["action", "text"],
         "style_learn" => &["action", "examples", "profile"],
         "style_review" => &["action", "text", "profile"],
-        _ => return Err(Error("未対応のactionです。")),
+        _ => return Err(Error("action に未対応の操作が指定されています。")),
     };
     if obj.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(Error("未対応の項目があります。"));
+        return Err(Error("この action で使える項目だけを指定してください。"));
     }
     let required = |key| {
         obj.get(key)
