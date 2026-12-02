@@ -146,31 +146,179 @@ fn quote_block_boundary(event: &Event<'_>) -> bool {
     )
 }
 
-fn ascii_apostrophe_candidates(
+fn follows_number(text: &str) -> bool {
+    let digit = |ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch);
+    let mut prefix = text.chars().rev();
+    if !prefix.next().is_some_and(digit) {
+        return false;
+    }
+    // A digit at the end of a label (BGM2, vol.2) is part of the label.
+    let before_number = prefix.find(|&ch| !digit(ch) && !matches!(ch, '.' | '-' | ','));
+    !before_number.is_some_and(|ch| ch.is_ascii_alphabetic())
+}
+
+fn starts_attached_quotation(tail: &str) -> bool {
+    static ATTACHED_QUOTATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{L}\p{N}]+'(?:[^A-Za-z0-9]|$)")
+            .expect("constant attached quotation pattern")
+    });
+    ATTACHED_QUOTATION.is_match(tail)
+}
+
+struct AsciiQuoteMark {
+    position: usize,
+    end: usize,
+    opening_score: Option<i32>,
+    closing_score: i32,
+}
+
+fn ascii_quote_mark(
     text: &str,
-    prose: &[Range<usize>],
-    urls: &[Range<usize>],
-) -> Vec<(usize, bool)> {
-    text.match_indices('\'')
-        .filter_map(|(position, _)| {
-            let previous = text[..position].chars().next_back();
-            let next = text[position + 1..].chars().next();
-            let is_contraction = previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
-                && next.is_some_and(|ch| ch.is_ascii_alphanumeric());
-            let is_measurement =
-                previous.is_some_and(|ch| ch.is_ascii_digit() || ('０'..='９').contains(&ch));
-            let is_prose = prose
-                .get(prose.partition_point(|range| range.end <= position))
-                .is_some_and(|range| range.contains(&position));
-            let is_url = urls
-                .get(urls.partition_point(|range| range.end <= position))
-                .is_some_and(|range| range.contains(&position));
-            (is_prose && !is_url && !is_contraction).then_some((
-                position,
-                !is_measurement && !is_plural_possessive(text, position, position + 1),
-            ))
+    position: usize,
+    end: usize,
+    prose_end: usize,
+    delimiter: char,
+) -> Option<AsciiQuoteMark> {
+    let before = &text[..position];
+    let previous = before.chars().next_back();
+    let after = &text[end..];
+    let tail = if end == prose_end {
+        after.trim_start_matches(['*', '_'])
+    } else {
+        after
+    };
+    let next = tail.chars().next();
+    let measurement = follows_number(before);
+    let internal = delimiter == '\''
+        && previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && next.is_some_and(|ch| ch.is_ascii_alphanumeric());
+    let attached = !measurement && internal && starts_attached_quotation(&text[end..prose_end]);
+    if internal && !attached {
+        return None;
+    }
+    let after_word = previous.is_some_and(|ch| ch.is_ascii_alphabetic());
+    let after_possessive =
+        delimiter == '\'' && matches!(previous, Some('s' | 'S' | 'x' | 'X' | 'z' | 'Z'));
+    let previous_boundary = previous.is_none_or(|ch| ch.is_whitespace() || is_punctuation(ch));
+    let next_boundary = next.is_none_or(|ch| ch.is_whitespace() || is_punctuation(ch));
+
+    let leading_elision = delimiter == '\''
+        && previous_boundary
+        && (["tis", "twas", "em", "cause", "til"].into_iter().any(|word| {
+            tail.strip_prefix(word)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+        }) || tail
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|prefix| matches!(prefix, [first, second, b's'] if first.is_ascii_digit() && second.is_ascii_digit())));
+    let opening_score = if attached {
+        Some(6)
+    } else if measurement {
+        None
+    } else if leading_elision {
+        Some(-4)
+    } else if previous_boundary || !next_boundary {
+        Some(5)
+    } else if after_word
+        && next.is_some_and(|ch| {
+            is_punctuation(ch) && tail[ch.len_utf8()..].starts_with(char::is_alphanumeric)
         })
-        .collect()
+    {
+        Some(1)
+    } else if after_word
+        && next.is_some_and(is_punctuation)
+        && tail
+            .trim_start_matches(|ch: char| ch.is_whitespace() || is_punctuation(ch))
+            .starts_with(char::is_alphanumeric)
+    {
+        Some(-1)
+    } else if after_possessive && next.is_some_and(|ch| !ch.is_ascii() && ch.is_alphabetic()) {
+        Some(-2)
+    } else if after_word && next_boundary {
+        // A possessive may end here. It can still start a quote when the
+        // following mark closes it more naturally than any other opener.
+        if tail
+            .trim_start()
+            .starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            Some(-1)
+        } else {
+            Some(-3)
+        }
+    } else {
+        Some(0)
+    };
+    let closing_score = if previous.is_none_or(char::is_whitespace) {
+        if next.is_some_and(char::is_alphanumeric) {
+            -6
+        } else {
+            1
+        }
+    } else if previous_boundary && next.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+        -5
+    } else if measurement {
+        2
+    } else if delimiter == '"' && !next_boundary {
+        if after_word
+            || ["と", "です", "を", "が", "に", "の"]
+                .iter()
+                .any(|suffix| tail.starts_with(suffix))
+        {
+            2
+        } else {
+            -2
+        }
+    } else if after_possessive && next_boundary {
+        0
+    } else if after_word {
+        4
+    } else {
+        5
+    };
+    Some(AsciiQuoteMark {
+        position,
+        end,
+        opening_score,
+        closing_score,
+    })
+}
+
+fn is_punctuation(ch: char) -> bool {
+    static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{P}\p{S}]").expect("constant punctuation pattern")
+    });
+    PUNCTUATION.is_match(ch.encode_utf8(&mut [0; 4]))
+}
+
+fn append_ascii_quotes(marks: &mut Vec<AsciiQuoteMark>, quotes: &mut Vec<Range<usize>>) {
+    // Compare the complete alternatives for this group of prose. An apostrophe
+    // can be skipped. A paired quote earns the scores of both delimiters.
+    let mut score = 0;
+    let mut last_pair = None;
+    let mut best_opening = None;
+    let mut pairs = Vec::new();
+    for mark in marks.drain(..) {
+        let opener = mark.opening_score.map(|weight| (score + weight, last_pair));
+        if let Some((opening_score, start, previous_pair)) = best_opening
+            && opening_score + mark.closing_score > score
+        {
+            score = opening_score + mark.closing_score;
+            last_pair = Some(pairs.len());
+            pairs.push((start..mark.end, previous_pair));
+        }
+        if let Some((opener, previous_pair)) = opener
+            && best_opening.is_none_or(|(opening_score, _, _)| opener >= opening_score)
+        {
+            best_opening = Some((opener, mark.position, previous_pair));
+        }
+    }
+    let first = quotes.len();
+    while let Some(index) = last_pair {
+        let (range, previous_pair) = &pairs[index];
+        quotes.push(range.clone());
+        last_pair = *previous_pair;
+    }
+    quotes[first..].reverse();
 }
 
 fn quote_ranges_in_prose(
@@ -188,45 +336,22 @@ fn quote_ranges_in_prose(
     } else {
         Vec::new()
     };
-    let mut boundaries = Vec::new();
-    let mut apostrophes = Vec::new();
-    let mut possible_openers = Vec::new();
-    if scope == QuoteScope::ConsecutiveParagraphs {
-        boundaries.extend(
-            parser(text)
-                .into_offset_iter()
-                .filter_map(|(event, range)| {
-                    if quote_block_boundary(&event) || matches!(event, Event::Rule) {
-                        Some(
-                            prefix
-                                + if matches!(event, Event::End(_)) {
-                                    range.end
-                                } else {
-                                    range.start
-                                },
-                        )
-                    } else {
-                        None
-                    }
-                }),
-        );
-        boundaries.sort_unstable();
-        apostrophes = ascii_apostrophe_candidates(text, prose, &urls);
-        possible_openers.extend(
-            apostrophes
-                .iter()
-                .filter_map(|&(mark, can_open)| can_open.then_some(mark)),
-        );
-    }
+    let mut single_marks = Vec::new();
+    let mut double_marks = Vec::new();
+    let mut ascii_quotes = Vec::new();
     let mut quotes: Vec<Range<usize>> = Vec::new();
     for (event, range) in parser(text).into_offset_iter() {
         let range = range.start + prefix..range.end + prefix;
         match event {
             boundary if scope != QuoteScope::Document && quote_block_boundary(&boundary) => {
+                append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+                append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
                 open.clear();
                 open_counts.fill(0);
             }
             Event::Rule if scope == QuoteScope::ConsecutiveParagraphs => {
+                append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+                append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
                 open.clear();
                 open_counts.fill(0);
             }
@@ -272,45 +397,15 @@ fn quote_ranges_in_prose(
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
                     }
-                    if scope == QuoteScope::ConsecutiveParagraphs {
-                        let previous = text[..at].chars().next_back();
-                        let follows_number = previous.is_some_and(|prev| {
-                            prev.is_ascii_digit() || ('０'..='９').contains(&prev)
-                        });
-                        let measurement = match c {
-                            '"' => open_counts[2] == 0 && follows_number,
-                            '\'' => open_counts[3] == 0 && follows_number,
-                            _ => false,
+                    if scope == QuoteScope::ConsecutiveParagraphs && include_ascii {
+                        let marks = match c {
+                            '\'' => Some(&mut single_marks),
+                            '"' => Some(&mut double_marks),
+                            _ => None,
                         };
-                        if measurement {
+                        if let Some(marks) = marks {
+                            marks.extend(ascii_quote_mark(text, at, end, range.end, c));
                             continue;
-                        }
-                        if c == '\''
-                            && open_counts[3] == 0
-                            && previous.is_some_and(|ch| ch.is_ascii_alphabetic())
-                            && ends_possessive(text, range.end, end)
-                        {
-                            let end_of_prose = boundaries
-                                .get(boundaries.partition_point(|&boundary| boundary <= at))
-                                .copied()
-                                .unwrap_or(text.len());
-                            let next_mark = apostrophes
-                                .get(apostrophes.partition_point(|&(mark, _)| mark <= at))
-                                .filter(|&&(mark, _)| mark < end_of_prose);
-                            let later_openers = possible_openers
-                                .partition_point(|&mark| mark < end_of_prose)
-                                - possible_openers.partition_point(|&mark| mark <= at);
-                            let can_close = next_mark.is_some_and(|&(mark, open)| {
-                                !open
-                                    && text[..mark].chars().next_back().is_some_and(|ch| {
-                                        ch.is_ascii_digit() || ('０'..='９').contains(&ch)
-                                    })
-                            });
-                            if later_openers % 2 == 0
-                                && (!can_close || is_plural_possessive(text, at, end))
-                            {
-                                continue;
-                            }
                         }
                     }
                     let word_character = |ch: char| {
@@ -339,28 +434,6 @@ fn quote_ranges_in_prose(
                         '’' if use_typographic_quotes => (5, false),
                         _ => continue,
                     };
-                    if scope == QuoteScope::ConsecutiveParagraphs
-                        && c == '\''
-                        && !opening
-                        && is_plural_possessive(text, at, end)
-                        && possible_openers
-                            .get(possible_openers.partition_point(|&mark| mark <= at))
-                            .is_some_and(|&mark| {
-                                let end_of_prose = boundaries
-                                    .get(boundaries.partition_point(|&boundary| boundary <= at))
-                                    .copied()
-                                    .unwrap_or(text.len());
-                                mark < end_of_prose
-                                    && !text[end..mark].contains(['\r', '\n'])
-                                    && text[end..mark]
-                                        .trim_start()
-                                        .as_bytes()
-                                        .first()
-                                        .is_some_and(u8::is_ascii_alphanumeric)
-                            })
-                    {
-                        continue;
-                    }
                     if opening {
                         open.push((kind, at));
                         open_counts[kind] += 1;
@@ -382,33 +455,22 @@ fn quote_ranges_in_prose(
             _ => {}
         }
     }
+    append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+    append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
+    quotes.extend(ascii_quotes);
+    if scope == QuoteScope::ConsecutiveParagraphs {
+        quotes.sort_unstable_by_key(|quote| (quote.start, std::cmp::Reverse(quote.end)));
+        let mut end = 0;
+        quotes.retain(|quote| {
+            if quote.end <= end {
+                false
+            } else {
+                end = quote.end;
+                true
+            }
+        });
+    }
     quotes
-}
-
-fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
-    static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^[\p{P}\p{S}]").expect("constant punctuation pattern")
-    });
-
-    let following = &text[offset..];
-    // Closing emphasis can immediately follow a possessive, as in **Users'**.
-    let following = if offset == text_end {
-        following.trim_start_matches(['*', '_'])
-    } else {
-        following
-    };
-    following
-        .chars()
-        .next()
-        .is_none_or(|next| next.is_whitespace() || PUNCTUATION.is_match(following))
-}
-
-fn is_plural_possessive(text: &str, mark: usize, after: usize) -> bool {
-    matches!(&text.as_bytes()[..mark], [.., letter, b's' | b'S'] if letter.is_ascii_alphabetic())
-        && text[after..]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '*' | '_'))
 }
 
 fn parser(text: &str) -> Parser<'_> {

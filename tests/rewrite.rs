@@ -156,6 +156,11 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
     for (quote, quoted_text, replacement) in [
         ("BGM'春の海'を流します。", "春の海", "夏の海"),
         ("BGM\"春の海\"を流します。", "春の海", "夏の海"),
+        ("BGM2'春の海'を流します。", "春の海", "夏の海"),
+        ("BGM2\"春の海\"を流します。", "春の海", "夏の海"),
+        ("BGM'Moonlight'を流します。", "Moonlight", "Sunrise"),
+        ("ID'2024'を調べます。", "2024", "2025"),
+        ("Windows' 11'を調べます。", "11", "10"),
         ("CSS'!important'を調べます。", "important", "default"),
         ("JS'!important'を調べます。", "important", "default"),
         ("Windows'… 読み込み中'と表示します。", "読み込み中", "完了"),
@@ -176,7 +181,18 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
         ),
         ("表記は Users' と 'Admins' Guide' です。", "Guide", "Manual"),
         (
+            "表記は 'Admins' 権限ガイド' です。",
+            "権限ガイド",
+            "設定画面",
+        ),
+        ("表記は 'Admins'\nGuide' です。", "Guide", "Manual"),
+        (
             "画面は 'Updates' と 'Ready' を表示します。",
+            "Ready",
+            "Pending",
+        ),
+        (
+            "画面は 'Updates' and 'Ready' を表示します。",
             "Ready",
             "Pending",
         ),
@@ -200,6 +216,15 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
         assert!(finish(&request, quote).is_ok(), "{quote}");
         assert!(finish(&request, &changed).is_err(), "{quote}");
     }
+}
+
+#[test]
+fn reply_rewrite_keeps_a_quote_after_an_unmatched_mark() {
+    let quote = "結果は\"保留\"です。";
+    let draft = format!("メモ \"閉じ忘れ。\n\n{quote}");
+    let request = json!({"text":draft,"question":"結果は？"});
+    assert!(finish(&request, quote).is_ok());
+    assert!(finish(&request, &draft.replace("保留", "承認済み")).is_err());
 }
 
 #[test]
