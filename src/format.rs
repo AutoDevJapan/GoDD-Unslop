@@ -1,4 +1,5 @@
-use crate::{Error, editable_ranges, prose_ranges, quote_ranges_in_prose};
+use crate::{Error, editable_ranges, parser, prose_ranges, quote_ranges_in_prose};
+use pulldown_cmark::Event;
 use regex::{Captures, Regex};
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -19,7 +20,7 @@ static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
         .expect("constant literal pattern")
 });
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<(/?)(code|pre|kbd|samp|q|cite)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*>"#)
+    Regex::new(r#"(?is)^<(/?)(code|pre|kbd|samp|q|cite)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*>$"#)
         .expect("constant protected HTML tag pattern")
 });
 static CONFIG_LINE: LazyLock<Regex> = LazyLock::new(|| {
@@ -55,15 +56,32 @@ fn delimited_records(text: &str, delimiter: char) -> bool {
             _ => {}
         }
     }
-    !quoted && records >= 2
+    !quoted
+        && (records >= 2
+            || (records == 1
+                && text.split_once(delimiter).is_some_and(|(first, _)| {
+                    let first = first.trim().trim_matches('"');
+                    !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit())
+                })))
 }
 
 fn html_literals(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut open: Vec<(&str, usize)> = Vec::new();
-    for captures in HTML_TAG.captures_iter(text) {
+    let prefix = if text.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    for (event, range) in parser(text).into_offset_iter() {
+        if !matches!(event, Event::InlineHtml(_)) {
+            continue;
+        }
+        let range = range.start + prefix..range.end + prefix;
+        let Some(captures) = HTML_TAG.captures(&text[range.clone()]) else {
+            continue;
+        };
         let tag = captures.get(2).unwrap().as_str();
-        let range = captures.get(0).unwrap().range();
         if &captures[1] == "/" {
             if let Some((opening, start)) = open.last()
                 && tag.eq_ignore_ascii_case(opening)
@@ -95,9 +113,12 @@ fn structured(text: &str) -> bool {
     {
         return true;
     }
-    let mut config = text
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    let mut config = text.lines().filter(|line| {
+        let line = line.trim();
+        !line.is_empty()
+            && !line.starts_with('#')
+            && !matches!(line, "---" | "..." | "%YAML 1.1" | "%YAML 1.2")
+    });
     if config
         .next()
         .is_some_and(|first| CONFIG_LINE.is_match(first))

@@ -19,6 +19,7 @@ fn preserves_code_quotes_links_and_structured_data() {
         "インライン <code>確認を行いました。</code> の例です。",
         "インライン <code><samp>値</samp>確認を行いました。</code> の例です。",
         "答えは <q>確認を行いました。</q> でした。",
+        "<q>例 <!-- </q> --> 確認を行いました。</q>",
         "`確認を行いました`",
         "[確認を行いました](https://example.org/)",
         "> 確認を行いました。\r\n",
@@ -32,6 +33,8 @@ fn preserves_code_quotes_links_and_structured_data() {
         "id,note,text\n1,\"東京, 日本\",確認を行いました。",
         "id,note,text\n1,\"東京\n日本\",確認を行いました。",
         "- text: 確認を行いました。\n- text: 保存を行いました。",
+        "---\n- text: 確認を行いました。\n...\n",
+        "1,確認を行いました。",
         "<div>確認を行いました。</div>",
         "branch/アプリの2.4.1版/test",
         "確認を行う必要はありません。",
@@ -66,6 +69,10 @@ fn a_note_heading_does_not_hide_the_following_prose() {
 
 #[test]
 fn replaces_only_editable_text_around_inline_code() {
+    assert_eq!(
+        format_prose("`<q>` の後で確認を行いました。").unwrap(),
+        "`<q>` の後で確認しました。"
+    );
     let source = "確認を行いました。`確認を行いました` はコードの例です。";
     let result = format_prose(source).unwrap();
     assert_eq!(
