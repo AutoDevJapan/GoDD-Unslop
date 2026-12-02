@@ -128,11 +128,43 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
 }
 
 #[test]
+fn reply_rewrite_distinguishes_a_possessive_from_later_quotes_and_code() {
+    let answer = "判定は'保留'です。";
+    for opening in [
+        "表記は Users' と '確定' です。",
+        "表記は Users' と `'` です。",
+    ] {
+        let draft = format!("{opening}\n\n{answer}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"表記と判定は？"});
+        let kept = format!("{opening}\n\n{answer}");
+        assert!(finish(&request, &kept).is_ok(), "{opening}");
+        assert!(
+            finish(&request, &kept.replace("保留", "承認済み")).is_err(),
+            "{opening}"
+        );
+        if opening.contains("確定") {
+            assert!(finish(&request, &kept.replace("確定", "未確定")).is_err());
+        }
+    }
+}
+
+#[test]
 fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
     for (quote, quoted_text, replacement) in [
         ("BGM'春の海'を流します。", "春の海", "夏の海"),
         ("BGM\"春の海\"を流します。", "春の海", "夏の海"),
         ("CSS'!important'を調べます。", "important", "default"),
+        ("画面は UI'… don't retry'と表示します。", "retry", "proceed"),
+        (
+            "画面は UI'… 読み込み中'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
+            "画面は UI'!! 注意が必要'と表示します。",
+            "注意が必要",
+            "対応済み",
+        ),
     ] {
         let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
         let request = json!({"text":draft,"question":"結果を教えて"});
