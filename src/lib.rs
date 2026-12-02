@@ -95,7 +95,14 @@ fn quote_ranges_with_ascii(
     prose: &[Range<usize>],
     include_ascii: bool,
 ) -> Vec<Range<usize>> {
-    quote_ranges_in_prose(text, prose, include_ascii, false, false)
+    quote_ranges_in_prose(text, prose, include_ascii, QuoteScope::Paragraph)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteScope {
+    Paragraph,
+    ConsecutiveParagraphs,
+    Document,
 }
 
 static ENTITY_QUOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -118,13 +125,208 @@ fn quote_entity(source: &str) -> char {
     }
 }
 
+fn quote_block_boundary(event: &Event<'_>) -> bool {
+    matches!(
+        event,
+        Event::Start(
+            Tag::Item
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::BlockQuote(_)
+                | Tag::MetadataBlock(_)
+                | Tag::HtmlBlock
+        ) | Event::End(
+            TagEnd::Item
+                | TagEnd::Heading(_)
+                | TagEnd::CodeBlock
+                | TagEnd::BlockQuote(_)
+                | TagEnd::MetadataBlock(_)
+                | TagEnd::HtmlBlock
+        )
+    )
+}
+
+fn follows_number(text: &str) -> bool {
+    let digit = |ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch);
+    let mut prefix = text.chars().rev();
+    if !prefix.next().is_some_and(digit) {
+        return false;
+    }
+    // A digit at the end of a label (BGM2, vol.2) is part of the label.
+    let before_number = prefix.find(|&ch| !digit(ch) && !matches!(ch, '.' | '-' | ','));
+    !before_number.is_some_and(|ch| ch.is_ascii_alphabetic())
+}
+
+fn starts_attached_quotation(tail: &str) -> bool {
+    static ATTACHED_QUOTATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{L}\p{N}]+'(?:[^A-Za-z0-9]|$)")
+            .expect("constant attached quotation pattern")
+    });
+    ATTACHED_QUOTATION.is_match(tail)
+}
+
+struct AsciiQuoteMark {
+    position: usize,
+    end: usize,
+    opening_score: Option<i32>,
+    closing_score: i32,
+}
+
+fn ascii_quote_mark(
+    text: &str,
+    position: usize,
+    end: usize,
+    prose_end: usize,
+    delimiter: char,
+) -> Option<AsciiQuoteMark> {
+    let before = &text[..position];
+    let previous = before.chars().next_back();
+    let after = &text[end..];
+    let tail = if end == prose_end {
+        after.trim_start_matches(['*', '_'])
+    } else {
+        after
+    };
+    let next = tail.chars().next();
+    let measurement = follows_number(before);
+    let internal = delimiter == '\''
+        && previous.is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && next.is_some_and(|ch| ch.is_ascii_alphanumeric());
+    let attached = !measurement && internal && starts_attached_quotation(&text[end..prose_end]);
+    if internal && !attached {
+        return None;
+    }
+    let after_word = previous.is_some_and(|ch| ch.is_ascii_alphabetic());
+    let after_possessive =
+        delimiter == '\'' && matches!(previous, Some('s' | 'S' | 'x' | 'X' | 'z' | 'Z'));
+    let previous_boundary = previous.is_none_or(|ch| ch.is_whitespace() || is_punctuation(ch));
+    let next_boundary = next.is_none_or(|ch| ch.is_whitespace() || is_punctuation(ch));
+
+    let leading_elision = delimiter == '\''
+        && previous_boundary
+        && (["tis", "twas", "em", "cause", "til"].into_iter().any(|word| {
+            tail.strip_prefix(word)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+        }) || tail
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|prefix| matches!(prefix, [first, second, b's'] if first.is_ascii_digit() && second.is_ascii_digit())));
+    if delimiter == '\'' && previous_boundary && tail.starts_with("n' ") {
+        return None;
+    }
+    // Positive weights favor delimiters next to quoted text. Lower weights
+    // leave ambiguous punctuation available without using it ahead of a
+    // stronger opening or closing mark.
+    let opening_score = if attached {
+        Some(6)
+    } else if measurement {
+        None
+    } else if leading_elision {
+        Some(-4)
+    } else if after_possessive && tail.starts_with(['の', 'に', 'へ', 'を', 'が']) {
+        Some(-3)
+    } else if previous_boundary || !next_boundary {
+        Some(5)
+    } else if after_word
+        && next.is_some_and(|ch| {
+            is_punctuation(ch) && tail[ch.len_utf8()..].starts_with(char::is_alphanumeric)
+        })
+    {
+        Some(1)
+    } else if after_word
+        && next.is_some_and(is_punctuation)
+        && tail
+            .trim_start_matches(|ch: char| ch.is_whitespace() || is_punctuation(ch))
+            .starts_with(char::is_alphanumeric)
+    {
+        Some(-1)
+    } else if after_word && next_boundary {
+        // A possessive may end here. It can still start a quote when the
+        // following mark closes it more naturally than any other opener.
+        if tail
+            .trim_start()
+            .starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            Some(-1)
+        } else {
+            Some(-3)
+        }
+    } else {
+        Some(0)
+    };
+    let closing_score = if previous.is_none_or(char::is_whitespace) {
+        if next.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+            -6
+        } else if next.is_some_and(char::is_alphabetic) {
+            5
+        } else {
+            1
+        }
+    } else if previous_boundary && next.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+        -5
+    } else if measurement {
+        2
+    } else if after_possessive && next_boundary {
+        0
+    } else if after_word {
+        4
+    } else {
+        5
+    };
+    Some(AsciiQuoteMark {
+        position,
+        end,
+        opening_score,
+        closing_score,
+    })
+}
+
+fn is_punctuation(ch: char) -> bool {
+    static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{P}\p{S}]").expect("constant punctuation pattern")
+    });
+    PUNCTUATION.is_match(ch.encode_utf8(&mut [0; 4]))
+}
+
+fn append_ascii_quotes(marks: &mut Vec<AsciiQuoteMark>, quotes: &mut Vec<Range<usize>>) {
+    // Keep the best completed set of quotes and the best unfinished quote.
+    // On a tie prefer the later delimiter near the quoted text.
+    let mut score = 0;
+    let mut last_pair = None;
+    let mut best_opening = None;
+    let mut pairs = Vec::new();
+    for mark in marks.drain(..) {
+        let opener = mark.opening_score.map(|weight| (score + weight, last_pair));
+        if let Some((opening_score, start, previous_pair)) = best_opening
+            && opening_score + mark.closing_score > 0
+            && opening_score + mark.closing_score >= score
+        {
+            score = opening_score + mark.closing_score;
+            last_pair = Some(pairs.len());
+            pairs.push((start..mark.end, previous_pair));
+        }
+        if let Some((opener, previous_pair)) = opener
+            && best_opening.is_none_or(|(opening_score, _, _)| opener >= opening_score)
+        {
+            best_opening = Some((opener, mark.position, previous_pair));
+        }
+    }
+    let first = quotes.len();
+    while let Some(index) = last_pair {
+        let (range, previous_pair) = &pairs[index];
+        quotes.push(range.clone());
+        last_pair = *previous_pair;
+    }
+    quotes[first..].reverse();
+}
+
 fn quote_ranges_in_prose(
     text: &str,
     prose: &[Range<usize>],
     include_ascii: bool,
-    across_paragraphs: bool,
-    use_typographic_quotes: bool,
+    scope: QuoteScope,
 ) -> Vec<Range<usize>> {
+    let use_typographic_quotes = scope != QuoteScope::Paragraph;
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let mut open = Vec::new();
     let mut open_counts = [0usize; 6];
@@ -133,35 +335,35 @@ fn quote_ranges_in_prose(
     } else {
         Vec::new()
     };
+    let mut single_marks = Vec::new();
+    let mut double_marks = Vec::new();
+    let mut ascii_quotes = Vec::new();
     let mut quotes: Vec<Range<usize>> = Vec::new();
     for (event, range) in parser(text).into_offset_iter() {
         let range = range.start + prefix..range.end + prefix;
         match event {
-            Event::Start(
-                Tag::Paragraph
-                | Tag::Item
-                | Tag::Heading { .. }
-                | Tag::CodeBlock(_)
-                | Tag::BlockQuote(_)
-                | Tag::MetadataBlock(_)
-                | Tag::HtmlBlock,
-            )
-            | Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Item
-                | TagEnd::Heading(_)
-                | TagEnd::CodeBlock
-                | TagEnd::BlockQuote(_)
-                | TagEnd::MetadataBlock(_)
-                | TagEnd::HtmlBlock,
-            ) if !across_paragraphs => {
+            boundary if scope != QuoteScope::Document && quote_block_boundary(&boundary) => {
+                append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+                append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
+                open.clear();
+                open_counts.fill(0);
+            }
+            Event::Rule if scope == QuoteScope::ConsecutiveParagraphs => {
+                append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+                append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
+                open.clear();
+                open_counts.fill(0);
+            }
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph)
+                if scope == QuoteScope::Paragraph =>
+            {
                 open.clear();
                 open_counts.fill(0);
             }
             // CommonMark does not treat every Unicode whitespace-only line
             // as a paragraph boundary; keep the same blank-line rule here.
             Event::SoftBreak | Event::HardBreak
-                if !across_paragraphs
+                if scope == QuoteScope::Paragraph
                     && text[range.end..]
                         .split(['\r', '\n'])
                         .next()
@@ -175,8 +377,7 @@ fn quote_ranges_in_prose(
                 if !prose.get(index).is_some_and(|p| p == &range) {
                     continue;
                 }
-                // Only prose delimiters form quotes. Inline code, links and
-                // headings may contain bracket examples without opening one.
+                // Only ranges selected as prose can open or close a quote.
                 let source = &text[range.clone()];
                 let entity = use_typographic_quotes
                     .then(|| ENTITY_QUOTE.find(source))
@@ -191,20 +392,20 @@ fn quote_ranges_in_prose(
                     let at = range.start + offset;
                     let c = quoted.unwrap_or(c);
                     let end = at + entity.map_or(c.len_utf8(), |item| item.len());
-                    if use_typographic_quotes
-                        && !across_paragraphs
-                        && c == '"'
-                        && open_counts[2] == 0
-                        && text[..at].chars().next_back().is_some_and(|previous| {
-                            previous.is_ascii_digit() || ('０'..='９').contains(&previous)
-                        })
-                    {
-                        // A measurement mark after a number cannot open a quotation.
-                        continue;
-                    }
                     let url_index = urls.partition_point(|u| u.end <= at);
                     if urls.get(url_index).is_some_and(|u| u.contains(&at)) {
                         continue;
+                    }
+                    if scope == QuoteScope::ConsecutiveParagraphs && include_ascii {
+                        let marks = match c {
+                            '\'' => Some(&mut single_marks),
+                            '"' => Some(&mut double_marks),
+                            _ => None,
+                        };
+                        if let Some(marks) = marks {
+                            marks.extend(ascii_quote_mark(text, at, end, range.end, c));
+                            continue;
+                        }
                     }
                     let word_character = |ch: char| {
                         if use_typographic_quotes {
@@ -253,8 +454,24 @@ fn quote_ranges_in_prose(
             _ => {}
         }
     }
+    append_ascii_quotes(&mut single_marks, &mut ascii_quotes);
+    append_ascii_quotes(&mut double_marks, &mut ascii_quotes);
+    quotes.extend(ascii_quotes);
+    if scope == QuoteScope::ConsecutiveParagraphs {
+        quotes.sort_unstable_by_key(|quote| (quote.start, std::cmp::Reverse(quote.end)));
+        let mut end = 0;
+        quotes.retain(|quote| {
+            if quote.end <= end {
+                false
+            } else {
+                end = quote.end;
+                true
+            }
+        });
+    }
     quotes
 }
+
 fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(
         text.strip_prefix('\u{feff}').unwrap_or(text),

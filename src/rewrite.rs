@@ -1,8 +1,9 @@
 //! AI rewriting uses the operator's authenticated Codex CLI, never an API key.
-use crate::Error;
+use crate::{Error, QuoteScope};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     fs,
     io::{Read, Write},
     ops::Range,
@@ -184,10 +185,20 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
             }
             _ => continue,
         };
-        out.push((kind, source(range)));
+        let literal = source(range);
+        // The final line ending separates a block quote from the next block.
+        let literal = if kind == LiteralKind::BlockQuote {
+            literal
+                .strip_suffix("\r\n")
+                .or_else(|| literal.strip_suffix(['\r', '\n']))
+                .unwrap_or(literal)
+        } else {
+            literal
+        };
+        out.push((kind, literal));
     }
     out.extend(
-        crate::quote_ranges_in_prose(text, &prose, true, false, true)
+        crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs)
             .into_iter()
             .map(|range| (LiteralKind::Quote, &text[range])),
     );
@@ -199,6 +210,36 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
     out.sort_unstable();
     // Rendered code can change when the same source lines move into a list.
     (out, code_text)
+}
+
+fn preserve_answer_literals<'a>(original: &str, rewritten: &'a str) -> Option<Cow<'a, str>> {
+    if original.starts_with('\u{feff}') != rewritten.starts_with('\u{feff}') {
+        return None;
+    }
+    let before = protected_in_answer(original);
+    let after = protected_in_answer(rewritten);
+    if before == after {
+        return Some(Cow::Borrowed(rewritten));
+    }
+    if rewritten.ends_with(['\r', '\n'])
+        || !after
+            .0
+            .iter()
+            .any(|(kind, literal)| *kind == LiteralKind::BlockCode && rewritten.ends_with(literal))
+    {
+        return None;
+    }
+    // A model can omit the last line ending when a code block moves to EOF.
+    // Restore it only when all protected content matches the original.
+    let mut restored = rewritten.to_owned();
+    for newline in ["\n", "\r\n", "\r"] {
+        restored.truncate(rewritten.len());
+        restored.push_str(newline);
+        if before == protected_in_answer(&restored) {
+            return Some(Cow::Owned(restored));
+        }
+    }
+    None
 }
 
 pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
@@ -216,13 +257,18 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
         ));
     }
     let answer = input.get("question").is_some();
-    let count_changed = |s: &str| original.matches(s).count() != rewritten.matches(s).count();
-    let protected_changed = if answer {
-        original.starts_with('\u{feff}') != rewritten.starts_with('\u{feff}')
-            || protected_in_answer(original) != protected_in_answer(rewritten)
+    let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
+    let verified_answer;
+    let rewritten = if answer {
+        verified_answer =
+            preserve_answer_literals(original, rewritten).ok_or(Error(protected_error))?;
+        crate::check(&verified_answer)?;
+        &verified_answer
     } else {
-        protected(original).iter().any(|s| count_changed(s))
+        rewritten
     };
+    let count_changed = |s: &str| original.matches(s).count() != rewritten.matches(s).count();
+    let protected_changed = !answer && protected(original).iter().any(|s| count_changed(s));
     let kept_word_changed = input
         .get("preserve")
         .and_then(Value::as_array)
@@ -231,9 +277,7 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
         .filter_map(Value::as_str)
         .any(count_changed);
     if protected_changed || kept_word_changed {
-        return Err(Error(
-            "保護した表記・保持語が変わったため改稿を採用できません。",
-        ));
+        return Err(Error(protected_error));
     }
     let comparison = crate::compare(original, rewritten)?;
     let mut warnings = vec![

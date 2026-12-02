@@ -87,6 +87,203 @@ fn reply_rewrite_preserves_the_roles_of_markdown_literals() {
 }
 
 #[test]
+fn reply_rewrite_preserves_plain_quotes_across_paragraphs() {
+    for (open, close) in [("「", "」"), ("“", "”"), ("\"", "\""), ("'", "'")] {
+        let answer =
+            format!("結果は{open}処理を確認中です。\n\n次の連絡までお待ちください。{close}");
+        let draft = format!("{answer}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"処理結果を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        assert!(finish(&request, &answer.replace("確認中", "完了")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
+    let answer = "判定は'保留'です。";
+    for extra in [
+        "参照先は Users' Guide です。",
+        "参照先は USERS' GUIDE です。",
+        "参照先は **Users'** Guide です。",
+        "対象は **Users'**",
+        "参照先は Users’ Guide です。",
+        "参照先は Users'。",
+        "表記は Users'？",
+        "表記は Users'！",
+        "表記は Users'？ と聞かれました。",
+        "表記は Users'！ と伝えました。",
+        "表記は Users'؛",
+        "表記は Users'…",
+        "Users' Guide、棚は6'です。",
+        "参照先は Users' Guide と Developers' Guide です。",
+        "参照先は Users'の設定です。",
+        "参照先は **Users'**の設定です。",
+        "rock 'n' roll です。",
+        "棚は6'です。",
+        "棚は６'です。",
+    ] {
+        let draft = format!("{extra}\n\n{answer}");
+        let request = json!({"text":draft,"question":"判定は？"});
+        assert!(finish(&request, answer).is_ok(), "{extra}");
+        assert!(
+            finish(&request, &draft.replace("保留", "承認済み")).is_err(),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn reply_rewrite_distinguishes_a_possessive_from_later_quotes_and_code() {
+    let answer = "判定は'保留'です。";
+    for opening in [
+        "表記は Users' と '確定' です。",
+        "表記は Users' と `'` です。",
+    ] {
+        let draft = format!("{opening}\n\n{answer}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"表記と判定は？"});
+        let kept = format!("{opening}\n\n{answer}");
+        assert!(finish(&request, &kept).is_ok(), "{opening}");
+        assert!(
+            finish(&request, &kept.replace("保留", "承認済み")).is_err(),
+            "{opening}"
+        );
+        if opening.contains("確定") {
+            assert!(finish(&request, &kept.replace("確定", "未確定")).is_err());
+        }
+    }
+}
+
+#[test]
+fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
+    for (quote, quoted_text, replacement) in [
+        ("BGM'春の海'を流します。", "春の海", "夏の海"),
+        ("BGM\"春の海\"を流します。", "春の海", "夏の海"),
+        ("BGM2'春の海'を流します。", "春の海", "夏の海"),
+        ("BGM2\"春の海\"を流します。", "春の海", "夏の海"),
+        ("BGM'Moonlight'を流します。", "Moonlight", "Sunrise"),
+        ("ID'2024'を調べます。", "2024", "2025"),
+        ("Windows' 11'を調べます。", "11", "10"),
+        ("CSS'!important'を調べます。", "important", "default"),
+        ("JS'!important'を調べます。", "important", "default"),
+        ("Windows'… 読み込み中'と表示します。", "読み込み中", "完了"),
+        (
+            "画面は Windows' 読み込み中'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
+            "画面は Windows' 読み込み中です。\n\n次の画面を待ってください。'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
+            "画面は UI'… Windows 11'と表示します。",
+            "Windows 11",
+            "Windows 10",
+        ),
+        ("表記は Users' と 'Admins' Guide' です。", "Guide", "Manual"),
+        (
+            "表記は 'Admins' 権限ガイド' です。",
+            "権限ガイド",
+            "設定画面",
+        ),
+        ("表記は 'Admins'\nGuide' です。", "Guide", "Manual"),
+        (
+            "画面は 'Updates' と 'Ready' を表示します。",
+            "Ready",
+            "Pending",
+        ),
+        (
+            "画面は 'Updates' and 'Ready' を表示します。",
+            "Ready",
+            "Pending",
+        ),
+        ("Settings'!読み込み中'と表示します。", "読み込み中", "完了"),
+        ("styles'!読み込み中'を確認します。", "読み込み中", "完了"),
+        ("画面は UI'… don't retry'と表示します。", "retry", "proceed"),
+        (
+            "画面は UI'… 読み込み中'と表示します。",
+            "読み込み中",
+            "完了",
+        ),
+        (
+            "画面は UI'!! 注意が必要'と表示します。",
+            "注意が必要",
+            "対応済み",
+        ),
+    ] {
+        let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
+        let request = json!({"text":draft,"question":"結果を教えて"});
+        let changed = quote.replace(quoted_text, replacement);
+        assert!(finish(&request, quote).is_ok(), "{quote}");
+        assert!(finish(&request, &changed).is_err(), "{quote}");
+    }
+}
+
+#[test]
+fn reply_rewrite_keeps_a_quote_after_an_unmatched_mark() {
+    for quote in [
+        "結果は\"保留\"です。",
+        "結果は\"保留\"でした。",
+        "結果は\"保留\"だった。",
+        "結果は\"保留\"は変わりません。",
+    ] {
+        let draft = format!("メモ \"閉じ忘れ。\n\n{quote}");
+        let request = json!({"text":draft,"question":"結果は？"});
+        assert!(finish(&request, quote).is_ok());
+        assert!(finish(&request, &draft.replace("保留", "承認済み")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_preserves_space_at_the_end_of_a_quote() {
+    for mark in ['"', '\''] {
+        for spacing in [" ", "\n", "\r\n"] {
+            let quote = format!("画面は{mark}保留{spacing}{mark}は変わりません。");
+            let draft = format!("{quote}\n\n## 補足\n\n- 一般的な説明です。");
+            let request = json!({"text":draft,"question":"画面に何を表示する？"});
+            assert!(finish(&request, &quote).is_ok(), "{quote}");
+            assert!(
+                finish(&request, &quote.replace("保留", "承認済み")).is_err(),
+                "{quote}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reply_rewrite_can_end_at_an_unchanged_block_quote() {
+    for newline in ["\n", "\r\n"] {
+        let answer =
+            format!("明日の東京都は晴れ。{newline}{newline}> 予報は変更されることがあります。");
+        let draft =
+            format!("{answer}{newline}{newline}## 傘の目安{newline}{newline}- 一般的な説明。");
+        let request = json!({"text":draft,"question":"明日の東京都の天気を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        assert!(finish(&request, &answer.replace("晴れ。", "晴れです。")).is_ok());
+        assert!(finish(&request, &answer.replace("あります", "ありません")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_can_end_at_an_unchanged_indented_code_block() {
+    for newline in ["\n", "\r\n"] {
+        let answer =
+            format!("実行例です。{newline}{newline}    first();{newline}    second();{newline}");
+        let draft = format!("{answer}{newline}## 補足{newline}{newline}- 一般的な説明。");
+        let request = json!({"text":draft,"question":"実行例を教えて"});
+
+        assert!(finish(&request, &answer).is_ok());
+        let without_final_newline = answer.strip_suffix(newline).unwrap();
+        let restored = finish(&request, without_final_newline).unwrap();
+        assert_eq!(restored["rewritten_text"], answer);
+        assert!(finish(&request, &without_final_newline.replace("first", "third")).is_err());
+    }
+}
+
+#[test]
 fn reply_question_accepts_a_long_question_and_rejects_blank_or_invalid_input() {
     let question = "質問の条件を満たしてください。".repeat(30);
     assert!(prepare(&json!({"text":"回答","question":question})).is_ok());
