@@ -224,8 +224,10 @@ fn quote_ranges_in_prose(
                         }
                         if c == '\''
                             && open_counts[3] == 0
-                            && previous.is_some_and(|prev| prev.is_ascii_alphabetic())
-                            && ends_possessive(text, prose, range.end, end)
+                            && (matches!(&text.as_bytes()[..at], [.., letter, b's'] if letter.is_ascii_alphabetic())
+                                || (previous == Some('S')
+                                    && text[end..].chars().next().is_none_or(char::is_whitespace)))
+                            && ends_possessive(text, range.end, end)
                         {
                             continue;
                         }
@@ -280,7 +282,7 @@ fn quote_ranges_in_prose(
     quotes
 }
 
-fn ends_possessive(text: &str, prose: &[Range<usize>], text_end: usize, offset: usize) -> bool {
+fn ends_possessive(text: &str, text_end: usize, offset: usize) -> bool {
     static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^[\p{P}\p{S}]").expect("constant punctuation pattern")
     });
@@ -292,36 +294,10 @@ fn ends_possessive(text: &str, prose: &[Range<usize>], text_end: usize, offset: 
     } else {
         following
     };
-    if !following
+    following
         .chars()
         .next()
         .is_none_or(|next| next.is_whitespace() || PUNCTUATION.is_match(following))
-    {
-        return false;
-    }
-    // One later delimiter on this line closes an attached quotation.
-    // Two can begin and end a separate quotation after the possessive.
-    let delimiters = text[offset..]
-        .char_indices()
-        .take_while(|(_, ch)| !matches!(ch, '\r' | '\n'))
-        .filter(|(i, ch)| {
-            let position = offset + i;
-            *ch == '\''
-                && prose
-                    .get(prose.partition_point(|span| span.end <= position))
-                    .is_some_and(|span| span.contains(&position))
-                && !(text[..position]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch.is_ascii_alphanumeric())
-                    && text[position + 1..]
-                        .chars()
-                        .next()
-                        .is_some_and(|ch| ch.is_ascii_alphanumeric()))
-        })
-        .take(2)
-        .count();
-    delimiters != 1
 }
 
 fn parser(text: &str) -> Parser<'_> {

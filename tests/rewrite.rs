@@ -104,6 +104,7 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
     let answer = "判定は'保留'です。";
     for extra in [
         "参照先は Users' Guide です。",
+        "参照先は USERS' GUIDE です。",
         "参照先は **Users'** Guide です。",
         "対象は **Users'**",
         "参照先は Users’ Guide です。",
@@ -114,6 +115,7 @@ fn reply_rewrite_distinguishes_apostrophes_and_feet_from_quotes() {
         "表記は Users'！ と伝えました。",
         "表記は Users'؛",
         "表記は Users'…",
+        "Users' Guide、棚は6'です。",
         "棚は6'です。",
         "棚は６'です。",
     ] {
@@ -154,6 +156,7 @@ fn reply_rewrite_keeps_quotes_attached_to_an_ascii_label() {
         ("BGM'春の海'を流します。", "春の海", "夏の海"),
         ("BGM\"春の海\"を流します。", "春の海", "夏の海"),
         ("CSS'!important'を調べます。", "important", "default"),
+        ("JS'!important'を調べます。", "important", "default"),
         ("画面は UI'… don't retry'と表示します。", "retry", "proceed"),
         (
             "画面は UI'… 読み込み中'と表示します。",
