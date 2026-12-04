@@ -964,15 +964,43 @@ fn rewrite_prompt_keeps_established_terms_in_prose_tables_and_diagrams() {
 
     assert!(prose.contains("その表記を保つ"));
     assert!(prose.contains("本文・表・図のラベルで同じ表記を使う"));
-    assert!(prose.contains("利用者が呼び方を指定したときは、その指定を優先する"));
+    assert!(prose.contains("利用者が呼び方を指定したときは、その箇所に指定された表記を使う"));
     assert!(prose.contains("用語を先に書き、その後に短い補足を添える"));
     assert!(prose.contains("ブランチ（作業ごとの変更履歴をたどるための目印）"));
+    assert!(prose.contains("既存の図のコードもそのまま残す"));
+    assert!(prose.contains("呼び出し側で図を別途編集し、本文や表と表記をそろえる"));
     for example in [prose, table, diagram] {
         assert!(example.contains("ブランチA"));
         assert!(example.contains("ブランチB"));
         assert!(!example.contains("枝"));
     }
+    assert!(diagram.lines().any(|line| line.trim_start()
+        == r#"A["ブランチA<br/>（修正後）"] ---|ファイルを比較| B["ブランチB<br/>（比較元）"]"#));
 }
+
+#[test]
+fn rewrite_keeps_existing_mermaid_labels_when_the_user_specifies_terminology() {
+    let diagram = "```mermaid\nflowchart LR\n  A[\"ブランチA\"] --> B[\"ブランチB\"]\n```\n";
+    let original = format!("確認の対象となるのはブランチAのファイルです。\n\n{diagram}");
+    let revised = format!("ブランチAのファイルを確認します。\n\n{diagram}");
+    let changed_diagram = revised.replace("A[\"ブランチA\"]", "A[\"作業ブランチA\"]");
+    let mut request = json!({
+        "text":original,
+        "context":{"company_style":"図のブランチAを作業ブランチAと呼ぶ"},
+    });
+
+    for question in [None, Some("どのファイルを確認しますか？")] {
+        if let Some(question) = question {
+            request["question"] = json!(question);
+        }
+        assert_eq!(
+            finish(&request, &revised).unwrap()["rewritten_text"],
+            revised
+        );
+        assert!(finish(&request, &changed_diagram).is_err());
+    }
+}
+
 #[test]
 fn rewrite_prompt_applies_the_skills_version_wording() {
     let prompt = prepare(&json!({"text":"設定を確認しました。"})).unwrap();
