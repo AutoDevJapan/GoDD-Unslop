@@ -954,6 +954,26 @@ fn prompt_shares_register_and_nuance_guidance_with_the_skill() {
     assert!(skill.contains("調べれば分かることを聞かない"));
 }
 #[test]
+fn rewrite_prompt_keeps_established_terms_in_prose_tables_and_diagrams() {
+    let prompt = prepare(&json!({"text":"ブランチAのファイルを確認しました。"})).unwrap();
+    let (guidance, _) = prompt.split_once("\n入力JSON:\n").unwrap();
+    let terms = guidance.split_once("### 技術用語をそろえる\n").unwrap().1;
+    let (prose, table) = terms.split_once("| ブランチ | ファイルの状態 |").unwrap();
+    let (table, diagram) = table.split_once("```mermaid\n").unwrap();
+    let (diagram, _) = diagram.split_once("```\n").unwrap();
+
+    assert!(prose.contains("その表記を保つ"));
+    assert!(prose.contains("本文・表・図のラベルで同じ表記を使う"));
+    assert!(prose.contains("利用者が呼び方を指定したときは、その指定を優先する"));
+    assert!(prose.contains("用語を先に書き、その後に短い補足を添える"));
+    assert!(prose.contains("ブランチ（作業ごとの変更履歴をたどるための目印）"));
+    for example in [prose, table, diagram] {
+        assert!(example.contains("ブランチA"));
+        assert!(example.contains("ブランチB"));
+        assert!(!example.contains("枝"));
+    }
+}
+#[test]
 fn rewrite_prompt_applies_the_skills_version_wording() {
     let prompt = prepare(&json!({"text":"設定を確認しました。"})).unwrap();
     let skill = godd_unslop::skill::CONTENT;
