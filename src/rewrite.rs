@@ -575,16 +575,30 @@ impl Correspondence {
     }
 }
 
-// Identifiers come from unchanged Markdown content, never from the breaks to preserve.
-fn row_cells<'a>(rows: &[&'a TableRow<'a>]) -> Vec<((usize, &'a str), usize)> {
+fn row_labels<'a>(rows: &[&'a TableRow<'a>]) -> impl Iterator<Item = (&'a str, usize)> {
+    rows.iter().enumerate().filter_map(|(index, row)| {
+        row.cells
+            .first()
+            .filter(|label| !label.is_empty())
+            .map(|label| (label.as_ref(), index))
+    })
+}
+
+// Weaker cues apply only to rows left over after matching labels and full rows.
+fn unmatched_row_cells<'a>(
+    rows: &[&'a TableRow<'a>],
+    unmatched: impl Fn(usize) -> bool,
+) -> Vec<((usize, &'a str), usize)> {
     rows.iter()
         .enumerate()
-        .flat_map(|(row, item)| {
-            item.cells
+        .filter(|(index, _)| unmatched(*index))
+        .flat_map(|(index, row)| {
+            row.cells
                 .iter()
                 .enumerate()
+                .skip(1)
                 .filter_map(move |(column, text)| {
-                    (!text.is_empty()).then_some(((column, text.as_ref()), row))
+                    (!text.is_empty()).then_some(((column, text.as_ref()), index))
                 })
         })
         .collect()
@@ -608,8 +622,13 @@ fn keeps_row_group_breaks(
             .iter()
             .enumerate()
             .map(|(index, row)| (row.cells.as_slice(), index)),
-    ) || !matches.match_unique(row_cells(original), row_cells(rewritten))
+    ) || !matches.match_unique(row_labels(original), row_labels(rewritten))
     {
+        return false;
+    }
+    let original_cells = unmatched_row_cells(original, |index| matches.targets[index].is_none());
+    let rewritten_cells = unmatched_row_cells(rewritten, |index| !matches.used[index]);
+    if !matches.match_unique(original_cells, rewritten_cells) {
         return false;
     }
     if allow_positional_edits {

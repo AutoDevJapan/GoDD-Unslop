@@ -769,6 +769,37 @@ fn ordinary_rewrite_can_paraphrase_both_rows_with_the_same_label() {
     );
 }
 
+#[test]
+fn ordinary_rewrite_keeps_a_break_with_its_named_row_when_statuses_change() {
+    let original = concat!(
+        "| 手続き | 状態 | 補足 |\n",
+        "| --- | --- | --- |\n",
+        "| 申請 | 処理済み | 通知しました。<br>控えを保存しました。 |\n",
+        "| 照会 | 完了 | 資料を返しました。 |",
+    );
+    let request = json!({"text": original});
+    for inquiry_status in ["対応済み", "完了", "処理済み"] {
+        let revised = original
+            .replace("| 申請 | 処理済み |", "| 申請 | 完了 |")
+            .replace("| 照会 | 完了 |", &format!("| 照会 | {inquiry_status} |"));
+        let moved = revised
+            .replace("通知しました。<br>控え", "通知しました。控え")
+            .replace("資料を返しました。", "資料を<br>返しました。");
+        assert!(render_markdown(&moved).contains(&format!(
+            "<td>照会</td><td>{inquiry_status}</td><td>資料を<br>返しました。</td>"
+        )));
+        assert!(finish(&request, &moved).is_err(), "{moved}");
+        let result =
+            finish(&request, &revised).unwrap_or_else(|error| panic!("{revised}\n{error}"));
+        let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+        assert!(
+            html.contains(
+                "<td>申請</td><td>完了</td><td>通知しました。<br>控えを保存しました。</td>"
+            )
+        );
+    }
+}
+
 const RECEIPT_CHANNEL_TABLE: &str = concat!(
     "| 手続き | 経路 | 結果 |\n",
     "| --- | --- | --- |\n",
