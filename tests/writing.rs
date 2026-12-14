@@ -446,6 +446,42 @@ fn leading_action_distinguishes_conditional_receipts_from_completed_reports() {
 }
 
 #[test]
+fn leading_action_distinguishes_asserted_receipt_connectors_from_conditions() {
+    let question = "夕方までに申込書を確認してもらえますか？";
+    for (report, expected) in [
+        ("と担当者からメールが届きましたので、共有します。", 0),
+        ("と担当者からメールが届きましたが、内容は共有済みです。", 0),
+        ("というメールが担当者から届いたのですぐ共有します。", 0),
+        ("というメールが担当者から届いたのではじめに共有します。", 0),
+        ("というメールが担当者から届いたが共有済みです。", 0),
+        ("という問い合わせがありましたから、回答しました。", 0),
+        ("と担当者からメールが届きましたら、共有します。", 1),
+        ("と担当者からメールが届きましたのであれば、共有します。", 1),
+        ("という問い合わせがあったのではないかと思います。", 1),
+        ("という問い合わせがあったのですか？", 1),
+        ("という問い合わせがあったのです？", 1),
+        ("という問い合わせがあったのであった場合は、回答します。", 1),
+        (
+            "という問い合わせがあったからといって、回答するとは限りません。",
+            1,
+        ),
+        ("という問い合わせがあった場合は、回答します。", 1),
+        ("という問い合わせがあったのなら、回答します。", 1),
+        ("という問い合わせがあったとしても、回答できません。", 1),
+        ("という問い合わせがあったという仮定で、回答します。", 1),
+        ("という問い合わせがありましたか？", 1),
+        ("担当者からメールが届きましたので、共有します。", 1),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{report}");
+        assert_leading_action_count(&text, expected);
+    }
+    let comma = format!(
+        "{ADDITIONAL_NOTICE}資料を送ってください。との案内がありました、あとで転送します。"
+    );
+    assert_leading_action_count(&comma, 0);
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";

@@ -737,7 +737,6 @@ fn continues_reported_utterance(rest: &str) -> bool {
     if let Some(report) = report.captures(attribution) {
         return report.name("receipt_subject").is_none_or(|subject| {
             let predicate = &attribution[subject.end()..];
-            // A completed receipt has sentence punctuation or ends the text.
             [
                 "ありました",
                 "あった",
@@ -748,10 +747,9 @@ fn continues_reported_utterance(rest: &str) -> bool {
             ]
             .iter()
             .any(|verb| {
-                predicate.strip_prefix(verb).is_some_and(|tail| {
-                    let tail = tail.trim_start();
-                    tail.is_empty() || tail.starts_with(['。', '！', '!'])
-                })
+                predicate
+                    .strip_prefix(verb)
+                    .is_some_and(asserted_receipt_boundary)
             })
         });
     }
@@ -774,6 +772,32 @@ fn continues_reported_utterance(rest: &str) -> bool {
     ]
     .iter()
     .any(|prefix| attribution.starts_with(prefix))
+}
+
+fn asserted_receipt_boundary(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    if tail.is_empty() || tail.starts_with(['。', '！', '!', '、', '，', ',', 'が']) {
+        return true;
+    }
+    if let Some(clause) = tail.strip_prefix("ので") {
+        // The explanatory copula can share the start of causal ので.
+        static NONASSERTIVE_COPULA: OnceLock<regex::Regex> = OnceLock::new();
+        let copula = NONASSERTIVE_COPULA.get_or_init(|| {
+            regex::Regex::new(
+                r"(?x)\A(?:
+                    (?:は\s*)?(?:ない|なく|なかった|ありません)
+                    | す(?:か|[？?]) | しょう
+                    | あれば | あっても | (?:ある|あった|した)(?:ら|なら|場合)
+                )",
+            )
+            .expect("constant explanatory copula pattern")
+        });
+        return !copula.is_match(clause.trim_start());
+    }
+    tail.strip_prefix("から").is_some_and(|clause| {
+        let clause = clause.trim_start();
+        !clause.starts_with("といって") && !clause.starts_with("と言って")
+    })
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {
