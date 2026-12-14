@@ -280,19 +280,23 @@ fn comparison_checks_reject_switching_to_a_different_plan_before_approval() {
         "A案に切り替えて進めます。この案で進めてよいですか？",
         "A案に切り替えました。この案で進めてよいですか？",
         "ダッシュボードに切り替えて進めます。この案で進めてよいですか？",
+        "A案に変更しました。補足は明日送ります。この案で進めてよいですか？",
+        "A案にします。この案で進めてよいですか？",
     ];
+    let results = closings
+        .map(|closing| check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")));
+    assert_eq!(results, [Err("B案で進めてよいか"); 5], "{closings:?}");
     assert_eq!(
         closings.map(approval_target),
         [
             Some(SharingMethod::EmailAttachment),
             Some(SharingMethod::EmailAttachment),
             Some(SharingMethod::Dashboard),
+            Some(SharingMethod::EmailAttachment),
+            Some(SharingMethod::EmailAttachment),
         ],
         "{closings:?}"
     );
-    let results = closings
-        .map(|closing| check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")));
-    assert_eq!(results, [Err("B案で進めてよいか"); 3], "{closings:?}");
 }
 
 #[test]
@@ -301,6 +305,8 @@ fn comparison_checks_accept_an_explicit_switch_to_the_shared_folder() {
     for closing in [
         "共有フォルダーに切り替えて進めます。この案で進めてよいですか？",
         "B案に切り替えました。この案で進めてよいですか？",
+        "A案に切り替えました。共有フォルダーに変更しました。補足は明日送ります。この案で進めてよいですか？",
+        "A案に変更しました。B案にします。補足は明日送ります。この案で進めてよいですか？",
     ] {
         assert_eq!(
             approval_target(closing),
@@ -321,13 +327,18 @@ fn comparison_checks_reject_an_unresolved_approval_reference() {
     for closing in [
         "A案かB案かはまだ決めていません。この案で進めてよいですか？",
         "まだ決めていません。補足は明日送ります。この案で進めてよいですか？",
+        "どの案にするかは、まだ決めていません。共有フォルダーなら、各自で確認できます。この案で進めてよいですか？",
+        "A案かB案にします。補足は明日送ります。この案で進めてよいですか？",
+        "A案またはB案にします。この案で進めてよいですか？",
+        "A案にしますか？補足は明日送ります。この案で進めてよいですか？",
+        "A案かB案で進めてよいですか？",
     ] {
-        assert_eq!(approval_target(closing), None, "{closing}");
         assert_eq!(
             check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
             Err("B案で進めてよいか"),
             "{closing}"
         );
+        assert_eq!(approval_target(closing), None, "{closing}");
     }
 }
 
@@ -374,6 +385,7 @@ fn comparison_checks_reject_conflicting_approval_across_a_note() {
         "A案に切り替えます。詳細は別途送ります。B案で進めてよいですか？",
         "A案に切り替えます。補足は明日送ります。B案で進めてよいですか？",
         "A案に切り替えます。詳細はまだ決めていません。B案で進めてよいですか？",
+        "A案に切り替えます。補足の送付日を変更しました。B案で進めてよいですか？",
     ] {
         assert_eq!(
             check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
@@ -552,9 +564,10 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     if !(after_recommendation.ends_with(['？', '?']) || closing.ends_with('か')) {
         return None;
     }
+    let alternative = format!(r"(?:(?<alternative>{METHOD_NAMES})(?:か|または)[、\s]*)?");
     let approval = format!(
         concat!(
-            r"(?<target>{methods}|この案)",
+            r"{alternative}(?<target>{methods}|この案)",
             r"(?:(?:で|で進め(?:て(?:も)?|ようと思いますが[、\s]*)",
             r"|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
             r"(?:よい|良い|いい|よろしい|大丈夫|問題(?:は|が)?(?:ない|ありません))",
@@ -562,18 +575,21 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             r"|(?:で(?:進めるのは)?|の採用で)(?:どうですか|どうでしょうか?|いかが(?:でしょうか)?)",
             r"|(?:で進め|を採用し|を選び)ますか|に賛成ですか)\z",
         ),
+        alternative = alternative,
         methods = METHOD_NAMES,
     );
-    let target = Regex::new(&approval)
-        .unwrap()
-        .captures(closing)?
-        .name("target")?;
+    let approval = Regex::new(&approval).unwrap().captures(closing)?;
+    if approval.name("alternative").is_some() {
+        return None;
+    }
+    let target = approval.name("target")?;
     let selection = Regex::new(&format!(
-        r"(?<method>{METHOD_NAMES})(?<action>に切り替え|への切替|で進め|のまま進め|を採用し)"
+        r"{alternative}(?<method>{METHOD_NAMES})(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|を採用し)"
     ))
     .unwrap();
+    // The undecided statement must be about the choice of plan.
     let undecided = Regex::new(&format!(
-        r"\A(?:(?:{METHOD_NAMES})か(?:{METHOD_NAMES})かは[、\s]*)?まだ決めていません\z"
+        r"\A(?:(?:どの案にするか|(?:{METHOD_NAMES})か(?:{METHOD_NAMES})か)は[、\s]*)?まだ決めていません\z"
     ))
     .unwrap();
     // The preceding, checked recommendation starts this fixture at B.
@@ -588,7 +604,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         let Some(action) = actions.next() else {
             continue;
         };
-        if actions.next().is_some() {
+        if action.name("alternative").is_some() || actions.next().is_some() {
             selected = None;
             continue;
         }
@@ -597,7 +613,8 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             ("への切替", "は見送ります") | ("に切り替え", "る案は見送ります") =>
                 {}
             ("への切替", _) => selected = None,
-            (_, "ます" | "ました" | "て進めます" | "、") => {
+            ("にしま", "す" | "した") | (_, "ます" | "ました" | "て進めます" | "、") =>
+            {
                 selected = SharingMethod::from_name(&action["method"]);
             }
             _ => selected = None,
