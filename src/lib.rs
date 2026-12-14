@@ -776,14 +776,14 @@ fn continues_reported_utterance(rest: &str) -> bool {
 
 fn asserted_receipt_boundary(tail: &str) -> bool {
     let tail = tail.trim_start();
-    if tail.is_empty() || tail.starts_with(['。', '！', '!', 'が']) {
-        return true;
-    }
     let after_comma = tail.strip_prefix(['、', '，', ',']);
     let clause = after_comma.unwrap_or(tail).trim_start();
     if let Some(frame) = clause.strip_prefix('と').map(str::trim_start) {
         if let Some(fact) = frame.strip_prefix("いう事実") {
             return confirms_receipt_fact(fact.trim_start());
+        }
+        if let Some(consequence) = frame.strip_prefix("いうことで") {
+            return asserts_quotative_consequence(consequence);
         }
         // An adjacent quotative frame can carry the assertion instead.
         if ["いう", "の", "思", "考", "認識"]
@@ -793,28 +793,57 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
             return false;
         }
     }
-    if after_comma.is_some() {
+    after_comma.is_some() || asserted_clause_ending(tail)
+}
+
+fn asserted_clause_ending(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    if tail.is_empty() || tail.starts_with(['。', '！', '!', 'が']) {
         return true;
     }
     if let Some(clause) = tail.strip_prefix("ので") {
-        // The explanatory copula can share the start of causal ので.
-        static NONASSERTIVE_COPULA: OnceLock<regex::Regex> = OnceLock::new();
-        let copula = NONASSERTIVE_COPULA.get_or_init(|| {
-            regex::Regex::new(
-                r"(?x)\A(?:
-                    (?:は\s*)?(?:な(?:い|く|かった|ければ|きゃ)|ありません)
-                    | す(?:か|[？?]) | は\s*(?:[。？?]|\z) | しょう
-                    | あれば | あっても | (?:ある|あった|した)(?:ら|なら|場合)
-                )",
-            )
-            .expect("constant explanatory copula pattern")
-        });
-        return !copula.is_match(clause.trim_start());
+        return asserted_causal_continuation(clause);
     }
     tail.strip_prefix("から").is_some_and(|clause| {
         let clause = clause.trim_start();
         !clause.starts_with("といって") && !clause.starts_with("と言って")
     })
+}
+
+fn asserted_causal_continuation(clause: &str) -> bool {
+    let clause = clause.trim_start();
+    if clause.starts_with(['？', '?']) {
+        return false;
+    }
+    // Causal ので and ということで can share the start of a copular form.
+    static NONASSERTIVE_COPULA: OnceLock<regex::Regex> = OnceLock::new();
+    let copula = NONASSERTIVE_COPULA.get_or_init(|| {
+        regex::Regex::new(
+            r"(?x)\A(?:
+                (?:は\s*)?(?:な(?:い|く|かった|ければ|きゃ)|ありません)
+                | す(?:か|[？?]) | は\s*(?:[。？?]|\z) | しょう
+                | あれば | あっても | (?:ある|あった|した)(?:ら|なら|場合)
+            )",
+        )
+        .expect("constant explanatory copula pattern")
+    });
+    !copula.is_match(clause)
+}
+
+fn asserts_quotative_consequence(tail: &str) -> bool {
+    if !asserted_causal_continuation(tail) {
+        return false;
+    }
+    let tail = tail.trim_start();
+    let clause = tail
+        .strip_prefix(['、', '，', ','])
+        .unwrap_or(tail)
+        .trim_start();
+    let Some(first_clause) = clause.split_inclusive(['。', '！', '!', '？', '?']).next() else {
+        return false;
+    };
+    let statement = first_clause.trim_end_matches(['。', '！', '!']).trim_end();
+    !statement.is_empty() && !statement.ends_with(['？', '?', 'か'])
 }
 
 fn confirms_receipt_fact(fact: &str) -> bool {
@@ -826,11 +855,12 @@ fn confirms_receipt_fact(fact: &str) -> bool {
                     [はがを][\s、]*確認済み(?:です)?
                     | [はを][\s、]*確認し(?:ました|た)
                     | [はが][\s、]*確認され(?:ました|た)
-                )\s*(?:[。！!]|\z)",
+                )",
             )
             .expect("constant fact confirmation pattern")
         })
-        .is_match(fact)
+        .find(fact)
+        .is_some_and(|confirmed| asserted_clause_ending(&fact[confirmed.end()..]))
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {

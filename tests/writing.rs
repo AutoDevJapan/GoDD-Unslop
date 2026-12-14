@@ -537,6 +537,52 @@ fn leading_action_distinguishes_verified_facts_from_receipt_questions() {
 }
 
 #[test]
+fn leading_action_recognizes_confirmed_fact_followed_by_a_reason() {
+    let text = format!(
+        "{ADDITIONAL_NOTICE}夕方までに申込書を確認してもらえますか？という問い合わせがあった、という事実を確認しましたので、関係者に共有します。"
+    );
+    assert_leading_action_count(&text, 0);
+}
+
+#[test]
+fn leading_action_distinguishes_confirmed_receipt_consequences_from_conditions() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for (report, expected) in [
+        (
+            "という問い合わせがあった、ということで関係者に共有します。",
+            0,
+        ),
+        (
+            "という問い合わせがあったということで、追加の依頼があった場合はお知らせください。",
+            0,
+        ),
+        (
+            "という問い合わせがあった、という事実を確認した場合は共有します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、という事実を確認しましたのであれば、共有します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、ということであれば共有します。",
+            1,
+        ),
+        ("という問い合わせがあった、ということですか？", 1),
+        ("という問い合わせがあった、ということではありません。", 1),
+        ("という問い合わせがあった、ということで？", 1),
+        ("という問い合わせがあった、ということで合っていますか。", 1),
+        (
+            "という問い合わせがあった、ということで共有します。次はどなたに送りますか？",
+            0,
+        ),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}{report}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";
