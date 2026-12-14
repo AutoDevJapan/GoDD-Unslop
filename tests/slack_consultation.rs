@@ -443,6 +443,45 @@ fn comparison_checks_distinguish_a_quoted_question_from_a_plan_change() {
 }
 
 #[test]
+fn comparison_checks_use_the_speaker_of_a_quoted_decision() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    for (closing, target, result) in [
+        (
+            "今回は『A案に変更します』と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "私は「A案に変更します。」と決めました。先方から「B案に変更しますか？」と聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案に変更しました。『B案にします』と私が決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案のまま進めます。先方は『私はA案に変更します』と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案のまま進めます。「私はA案に変更します」と先方が決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            result,
+            "{closing}"
+        );
+        assert_eq!(approval_target(closing), target, "{closing}");
+    }
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -590,31 +629,59 @@ impl SharingMethod {
     }
 }
 
-fn hide_quoted_speech(text: &str) -> String {
+fn speaker_decision_text(text: &str) -> String {
+    let speaker = Regex::new(r"\A(?:今回は[、\s]*)?(?:私[はが][、\s]*)?\z").unwrap();
+    let decision = Regex::new(r"\A[、\s]*と[、\s]*(?:私[はが][、\s]*)?決めました。").unwrap();
     let mut visible = String::with_capacity(text.len());
     let mut quote_ends = Vec::new();
-    for ch in text.chars() {
+    let mut opening = None;
+    let mut copied_until = 0;
+    for (index, ch) in text.char_indices() {
         if matches!(ch, '「' | '『') {
             if quote_ends.is_empty() {
-                visible.push(ch);
+                visible.push_str(&text[copied_until..index]);
+                opening = Some((index, ch));
             }
             quote_ends.push(if ch == '「' { '」' } else { '』' });
             continue;
         }
-        if quote_ends.last() == Some(&ch) {
-            quote_ends.pop();
+        if quote_ends.last() != Some(&ch) {
+            continue;
         }
-        if quote_ends.is_empty() {
+        quote_ends.pop();
+        if !quote_ends.is_empty() {
+            continue;
+        }
+        let (start, opener) = opening.take().unwrap();
+        copied_until = index + ch.len_utf8();
+        let quoted = text[start + opener.len_utf8()..index]
+            .trim()
+            .trim_end_matches('。');
+        let lead_in = visible.rsplit('。').next().unwrap_or_default().trim();
+        // Only expose a single quoted statement expressly attributed to the writer.
+        if speaker.is_match(lead_in)
+            && !quoted.contains(['「', '『', '。', '？', '?', '\n'])
+            && let Some(attribution) = decision.find(&text[copied_until..])
+        {
+            visible.push_str(quoted);
+            visible.push('。');
+            copied_until += attribution.end();
+        } else {
+            visible.push(opener);
             visible.push(ch);
         }
+    }
+    if let Some((_, opener)) = opening {
+        visible.push(opener);
+    } else {
+        visible.push_str(&text[copied_until..]);
     }
     visible
 }
 
 fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
-    // Keep the outer delimiters as boundaries when hiding quoted speech.
-    let unquoted = hide_quoted_speech(after_recommendation);
-    let after_recommendation = unquoted.trim();
+    let attributed = speaker_decision_text(after_recommendation);
+    let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
         .trim_end();
