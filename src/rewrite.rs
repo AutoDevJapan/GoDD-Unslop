@@ -502,11 +502,10 @@ impl Correspondence {
         true
     }
 
-    fn match_unique<Key: Ord>(
-        &mut self,
+    fn unique_pairs<Key: Ord>(
         original: impl IntoIterator<Item = (Key, usize)>,
         rewritten: impl IntoIterator<Item = (Key, usize)>,
-    ) -> bool {
+    ) -> impl Iterator<Item = (usize, usize)> {
         fn count<Key: Ord>(
             entries: impl IntoIterator<Item = (Key, usize)>,
         ) -> BTreeMap<Key, Occurrences> {
@@ -520,12 +519,19 @@ impl Correspondence {
         }
         let original = count(original);
         let rewritten = count(rewritten);
-        original.iter().all(|(key, occurrence)| {
-            occurrence.count != 1
-                || rewritten.get(key).is_none_or(|candidate| {
-                    candidate.count != 1 || self.pair(occurrence.index, candidate.index)
-                })
+        original.into_iter().filter_map(move |(key, occurrence)| {
+            let candidate = rewritten.get(&key)?;
+            (occurrence.count == 1 && candidate.count == 1)
+                .then_some((occurrence.index, candidate.index))
         })
+    }
+
+    fn match_unique<Key: Ord>(
+        &mut self,
+        original: impl IntoIterator<Item = (Key, usize)>,
+        rewritten: impl IntoIterator<Item = (Key, usize)>,
+    ) -> bool {
+        Self::unique_pairs(original, rewritten).all(|(source, target)| self.pair(source, target))
     }
 
     fn remaining(&self) -> (Vec<usize>, Vec<usize>) {
@@ -641,44 +647,26 @@ fn match_unchanged_mutable_columns(
     rewritten: &[&TableRow<'_>],
     matches: &mut Correspondence,
 ) -> bool {
-    let (remaining, candidates) = matches.remaining();
-    if remaining.is_empty() || remaining.len() != candidates.len() {
+    if original.len() != rewritten.len() || matches.targets.iter().all(Option::is_some) {
         return true;
     }
-    // A mutable field can distinguish leftover rows only when its entire
-    // column is unchanged and each value has one owner on both sides.
-    let used = matches.used.clone();
+    // Count each value over the whole column, including rows already matched.
+    // Collect proposals before pairing so conflicts across columns stay visible.
+    let mut pairs = Vec::new();
     for (column, heading) in header.cells.iter().enumerate() {
-        if !mutable_row_heading(heading) {
-            continue;
-        }
-        let (Some(before), Some(after)) = (
-            unique_rows_by_cell(original, column),
-            unique_rows_by_cell(rewritten, column),
-        ) else {
-            continue;
-        };
-        if !before.keys().eq(after.keys()) {
-            continue;
-        }
-        let pairs: Option<Vec<_>> = remaining
-            .iter()
-            .map(|&source| {
-                let value = original[source].cells.get(column)?.as_ref();
-                let &target = after.get(value)?;
-                // Leave rows already identified by stronger evidence alone.
-                (!used[target]).then_some((source, target))
-            })
-            .collect();
-        if let Some(pairs) = pairs
-            && !pairs
-                .into_iter()
-                .all(|(source, target)| matches.pair(source, target))
-        {
-            return false;
+        if mutable_row_heading(heading) {
+            let unique = Correspondence::unique_pairs(
+                row_labels(original, Some(column)),
+                row_labels(rewritten, Some(column)),
+            );
+            pairs.extend(unique.filter(|&(source, target)| {
+                matches.targets[source].is_none() && !matches.used[target]
+            }));
         }
     }
-    true
+    pairs
+        .into_iter()
+        .all(|(source, target)| matches.pair(source, target))
 }
 
 fn keeps_row_group_breaks(

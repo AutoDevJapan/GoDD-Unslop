@@ -888,6 +888,58 @@ fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
 }
 
 #[test]
+fn ordinary_rewrite_preserves_a_break_when_another_priority_is_paraphrased() {
+    let original = concat!(
+        "| 優先度 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 高 | 見積書に目を通します。<br>確認後に連絡します。 |\n",
+        "| 低い | 発注書の控えを保存します。 |",
+    );
+    let kept = concat!(
+        "| 優先度 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 低 | 発注書のコピーを保管します。 |\n",
+        "| 高 | 見積書の内容を確認します。<br>確認が済み次第お知らせします。 |",
+    );
+    let moved = kept
+        .replace("確認します。<br>", "確認します。")
+        .replace("コピーを保管します。", "コピーを<br>保管します。");
+    let request = json!({"text": original});
+
+    assert!(render_markdown(kept).contains("<td>高</td><td>見積書の内容を確認します。<br>"));
+    assert!(render_markdown(&moved).contains("<td>低</td><td>発注書のコピーを<br>"));
+    let retained = finish(&request, kept);
+    let displaced = finish(&request, &moved);
+    assert_eq!((retained.is_ok(), displaced.is_ok()), (true, false));
+    assert_eq!(retained.unwrap()["rewritten_text"], kept);
+}
+
+#[test]
+fn ordinary_rewrite_reserves_rows_already_matched_by_the_item_column() {
+    let original = concat!(
+        "| 優先度 | 対象 | 補足 |\n",
+        "| --- | --- | --- |\n",
+        "| 高 | 見積書 | 内容を確認します。<br>確認後に連絡します。 |\n",
+        "| 低い | 発注書 | 控えを保存します。 |\n",
+        "| 中 | 請求書 | 金額を確認します。 |",
+    );
+    let kept = concat!(
+        "| 優先度 | 対象 | 補足 |\n",
+        "| --- | --- | --- |\n",
+        "| 高 | 発注書 | コピーを保管します。 |\n",
+        "| 低 | 見積資料 | 目を通します。<br>確認後にお知らせします。 |\n",
+        "| 中 | 請求書 | 金額を確認します。 |",
+    );
+    let moved = kept
+        .replace("目を通します。<br>", "目を通します。")
+        .replace("コピーを保管します。", "コピーを<br>保管します。");
+    let request = json!({"text": original});
+
+    assert_eq!(finish(&request, kept).unwrap()["rewritten_text"], kept);
+    assert!(finish(&request, &moved).is_err());
+}
+
+#[test]
 fn ordinary_rewrite_allows_shared_priority_when_the_items_remain_distinct() {
     let original = concat!(
         "| 状態 | 優先度 | 対象 | 補足 |\n",
