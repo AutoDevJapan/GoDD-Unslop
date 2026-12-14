@@ -575,20 +575,47 @@ impl Correspondence {
     }
 }
 
-fn row_labels<'a>(rows: &[&'a TableRow<'a>]) -> impl Iterator<Item = (&'a str, usize)> {
-    rows.iter().enumerate().filter_map(|(index, row)| {
-        row.cells
-            .first()
+fn row_labels<'a>(
+    rows: &[&'a TableRow<'a>],
+    column: Option<usize>,
+) -> impl Iterator<Item = (&'a str, usize)> {
+    rows.iter().enumerate().filter_map(move |(index, row)| {
+        column
+            .and_then(|column| row.cells.get(column))
             .filter(|label| !label.is_empty())
             .map(|label| (label.as_ref(), index))
     })
+}
+
+fn row_content_keys<'a>(
+    rows: &[&'a TableRow<'a>],
+    text_column: impl Fn(usize) -> bool,
+) -> Vec<(Vec<&'a str>, usize)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let content: Vec<_> = row
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(column, _)| text_column(*column))
+                .map(|(_, cell)| cell.as_ref())
+                .collect();
+            content
+                .iter()
+                .any(|cell| !cell.is_empty())
+                .then_some((content, index))
+        })
+        .collect()
 }
 
 // Weaker cues apply only to rows left over after matching labels and full rows.
 fn unmatched_row_cells<'a>(
     rows: &[&'a TableRow<'a>],
     unmatched: impl Fn(usize) -> bool,
+    other_text_column: impl Fn(usize) -> bool,
 ) -> Vec<((usize, &'a str), usize)> {
+    let other_text_column = &other_text_column;
     rows.iter()
         .enumerate()
         .filter(|(index, _)| unmatched(*index))
@@ -596,9 +623,9 @@ fn unmatched_row_cells<'a>(
             row.cells
                 .iter()
                 .enumerate()
-                .skip(1)
                 .filter_map(move |(column, text)| {
-                    (!text.is_empty()).then_some(((column, text.as_ref()), index))
+                    (other_text_column(column) && !text.is_empty())
+                        .then_some(((column, text.as_ref()), index))
                 })
         })
         .collect()
@@ -607,32 +634,84 @@ fn unmatched_row_cells<'a>(
 fn keeps_row_group_breaks(
     original: &[&TableRow<'_>],
     rewritten: &[&TableRow<'_>],
-    allow_positional_edits: bool,
+    ordinary_header: Option<&TableRow<'_>>,
 ) -> bool {
     if original.iter().all(|row| row.cell_breaks.is_empty()) {
         return true;
     }
     let mut matches = Correspondence::new(original.len(), rewritten.len());
-    if !matches.match_unique(
-        original
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.cells.as_slice(), index)),
-        rewritten
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.cells.as_slice(), index)),
-    ) || !matches.match_unique(row_labels(original), row_labels(rewritten))
+    // Receipt numbers and unchanged row content are independent evidence.
+    let receipt_column = ordinary_header.and_then(receipt_number_column);
+    let receipt_numbers = receipt_column.and_then(|column| {
+        rows_by_receipt_number(original, column).map(|numbers| (column, numbers))
+    });
+    if let Some((column, numbers)) = &receipt_numbers {
+        let Some(candidates) = rows_by_receipt_number(rewritten, *column) else {
+            return false;
+        };
+        for (&number, &source) in numbers {
+            if let Some(&target) = candidates.get(number) {
+                if !matches.pair(source, target) {
+                    return false;
+                }
+            } else if !original[source].cell_breaks.is_empty() {
+                return false;
+            }
+        }
+    }
+
+    let text_column = |column| {
+        Some(column) != receipt_column
+            && ordinary_header.is_none_or(|header| {
+                header
+                    .cells
+                    .get(column)
+                    .is_some_and(|heading| heading != "状態")
+            })
+    };
+    let label = ordinary_header.map_or(Some(0), |header| {
+        (0..header.cells.len()).find(|&column| text_column(column))
+    });
+    let content_matches = if ordinary_header.is_some() {
+        matches.match_unique(
+            row_content_keys(original, text_column),
+            row_content_keys(rewritten, text_column),
+        )
+    } else {
+        matches.match_unique(
+            original
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.cells.as_slice(), index)),
+            rewritten
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.cells.as_slice(), index)),
+        )
+    };
+    if !content_matches
+        || !matches.match_unique(row_labels(original, label), row_labels(rewritten, label))
     {
         return false;
     }
-    let original_cells = unmatched_row_cells(original, |index| matches.targets[index].is_none());
-    let rewritten_cells = unmatched_row_cells(rewritten, |index| !matches.used[index]);
+    let other_text_column = |column| text_column(column) && Some(column) != label;
+    let original_cells = unmatched_row_cells(
+        original,
+        |index| matches.targets[index].is_none(),
+        other_text_column,
+    );
+    let rewritten_cells =
+        unmatched_row_cells(rewritten, |index| !matches.used[index], other_text_column);
     if !matches.match_unique(original_cells, rewritten_cells) {
         return false;
     }
-    if allow_positional_edits {
+    if ordinary_header.is_some() {
         matches.match_remaining_in_same_structure();
+        if receipt_numbers.is_none()
+            && reuses_retained_row_label(original, rewritten, label, &matches)
+        {
+            return false;
+        }
     } else {
         matches.pair_sole_remaining();
     }
@@ -666,8 +745,18 @@ fn rows_by_label<'a>(table: Table<'a>) -> BTreeMap<&'a str, Vec<&'a TableRow<'a>
     groups
 }
 
+fn receipt_number_column(header: &TableRow<'_>) -> Option<usize> {
+    let mut columns = header
+        .cells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, heading)| (heading == "受付番号").then_some(index));
+    let column = columns.next()?;
+    columns.next().is_none().then_some(column)
+}
+
 fn rows_by_receipt_number<'a>(
-    rows: &'a [TableRow<'a>],
+    rows: &[&'a TableRow<'a>],
     column: usize,
 ) -> Option<BTreeMap<&'a str, usize>> {
     let mut identifiers = BTreeMap::new();
@@ -680,54 +769,36 @@ fn rows_by_receipt_number<'a>(
     Some(identifiers)
 }
 
-fn keeps_receipt_row_breaks(original: Table<'_>, rewritten: Table<'_>) -> Option<bool> {
-    let rows = &original[1..];
-    let revised = &rewritten[1..];
-    if rows.iter().all(|row| row.cell_breaks.is_empty()) {
-        return None;
-    }
-    let mut columns = original[0]
-        .cells
-        .iter()
-        .enumerate()
-        .filter_map(|(index, heading)| (heading == "受付番号").then_some(index));
-    let column = columns.next()?;
-    if columns.next().is_some() {
-        return None;
-    }
-    let identifiers = rows_by_receipt_number(rows, column)?;
-    let Some(candidates) = rows_by_receipt_number(revised, column) else {
-        return Some(false);
+fn reuses_retained_row_label(
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    label: Option<usize>,
+    matches: &Correspondence,
+) -> bool {
+    let Some(column) = label else {
+        return false;
     };
-    Some(identifiers.into_iter().all(|(identifier, source)| {
-        let breaks = &rows[source].cell_breaks;
-        breaks.is_empty()
-            || candidates
-                .get(identifier)
-                .is_some_and(|&target| revised[target].keeps_breaks(breaks))
-    }))
-}
-
-fn replaces_distinct_row_labels(original: &[&TableRow<'_>], rewritten: &[&TableRow<'_>]) -> bool {
-    fn counts<'a>(rows: &[&'a TableRow<'a>]) -> BTreeMap<&'a str, usize> {
-        let mut counts = BTreeMap::new();
-        for (label, _) in row_labels(rows) {
-            *counts.entry(label).or_default() += 1;
-        }
-        counts
+    let mut owners = BTreeMap::new();
+    for (label, row) in row_labels(original, Some(column)) {
+        owners
+            .entry(label)
+            .and_modify(|owner| *owner = None)
+            .or_insert(Some(row));
     }
-    let before = counts(original);
-    let after = counts(rewritten);
-    let mut missing = false;
-    let mut duplicated = false;
-    let mut affects_breaks = false;
-    for (label, index) in row_labels(original).filter(|(label, _)| before.get(label) == Some(&1)) {
-        let count = after.get(label).copied().unwrap_or_default();
-        missing |= count == 0;
-        duplicated |= count > 1;
-        affects_breaks |= count != 1 && !original[index].cell_breaks.is_empty();
-    }
-    missing && duplicated && affects_breaks
+    matches.targets.iter().enumerate().any(|(source, target)| {
+        let Some(target) = target else {
+            return false;
+        };
+        let label = &rewritten[*target].cells[column];
+        let Some(Some(owner)) = owners.get(label.as_ref()) else {
+            return false;
+        };
+        *owner != source
+            && (!original[source].cell_breaks.is_empty()
+                || !original[*owner].cell_breaks.is_empty())
+            && matches.targets[*owner]
+                .is_some_and(|retained| rewritten[retained].cells[column] == *label)
+    })
 }
 
 fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -> bool {
@@ -750,7 +821,7 @@ fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -
             rows.iter().all(|row| row.cell_breaks.is_empty())
                 || rewritten
                     .remove(label)
-                    .is_some_and(|candidates| keeps_row_group_breaks(&rows, &candidates, false))
+                    .is_some_and(|candidates| keeps_row_group_breaks(&rows, &candidates, None))
         });
     }
     let mut columns = Correspondence::new(header.cells.len(), rewritten_header.cells.len());
@@ -769,14 +840,9 @@ fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -
     {
         return false;
     }
-    // Explicit, unique numbers identify rows even when a status is the first cell.
-    if let Some(keeps_breaks) = keeps_receipt_row_breaks(original, rewritten) {
-        return keeps_breaks;
-    }
     let original: Vec<_> = original[1..].iter().collect();
     let rewritten: Vec<_> = rewritten[1..].iter().collect();
-    !replaces_distinct_row_labels(&original, &rewritten)
-        && keeps_row_group_breaks(&original, &rewritten, true)
+    keeps_row_group_breaks(&original, &rewritten, Some(header))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

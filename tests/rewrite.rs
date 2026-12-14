@@ -800,6 +800,63 @@ fn ordinary_rewrite_keeps_a_break_with_its_named_row_when_statuses_change() {
     }
 }
 
+const DOCUMENT_STATUS_TABLE: &str = concat!(
+    "| 状態 | 対象 | 補足 |\n",
+    "| --- | --- | --- |\n",
+    "| 対応済み | 見積書 | 内容を確認しました。<br>控えを保存しました。 |\n",
+    "| 完了 | 発注書 | 担当者に渡しました。 |",
+);
+
+#[test]
+fn ordinary_rewrite_allows_shared_status_when_the_items_remain_distinct() {
+    let request = json!({"text": DOCUMENT_STATUS_TABLE});
+    let kept = DOCUMENT_STATUS_TABLE.replace("| 対応済み |", "| 完了 |");
+    let moved = kept
+        .replace("確認しました。<br>", "確認しました。")
+        .replace("担当者に渡しました。", "担当者に<br>渡しました。");
+    assert!(render_markdown(&kept).contains("<td>見積書</td><td>内容を確認しました。<br>"));
+    assert!(render_markdown(&moved).contains("<td>発注書</td><td>担当者に<br>"));
+    let retained = finish(&request, &kept);
+    let displaced = finish(&request, &moved);
+    assert_eq!((retained.is_ok(), displaced.is_ok()), (true, false));
+    assert_eq!(retained.unwrap()["rewritten_text"], kept);
+}
+
+#[test]
+fn ordinary_rewrite_rejects_receipt_numbers_that_conflict_with_the_work_items() {
+    let header = "| 作業 | 受付番号 | 補足 |\n| --- | --- | --- |";
+    let original = format!(
+        "{header}\n| 照合 | 101 | 照合しました。<br>控えを保存しました。 |\n| 返却 | 102 | 資料を渡しました。 |"
+    );
+    let reordered = format!(
+        "{header}\n| 返却 | 102 | 資料をお渡ししました。 |\n| 照合 | 101 | 照合しました。<br>控えを保存しました。 |"
+    );
+    let swapped = format!(
+        "{header}\n| 照合 | 102 | 照合しました。控えを保存しました。 |\n| 返却 | 101 | 資料を<br>渡しました。 |"
+    );
+    let request = json!({"text": original});
+    assert!(
+        render_markdown(&reordered).contains("<td>照合</td><td>101</td><td>照合しました。<br>")
+    );
+    assert!(render_markdown(&swapped).contains("<td>返却</td><td>101</td><td>資料を<br>"));
+    for heading in ["受付番号", "受付番号の控え"] {
+        let expected = reordered.replace("受付番号", heading);
+        let conflicting = swapped.replace("受付番号", heading);
+        assert_eq!(
+            finish(&request, &expected).unwrap()["rewritten_text"],
+            expected
+        );
+        assert!(finish(&request, &conflicting).is_err());
+        let paraphrased = conflicting
+            .replace(
+                "照合しました。控えを保存しました。",
+                "記録を照合して控えを保管しました。",
+            )
+            .replace("資料を<br>渡しました。", "書類を<br>お渡ししました。");
+        assert!(finish(&request, &paraphrased).is_err());
+    }
+}
+
 const STATUS_FIRST_TABLE: &str = concat!(
     "| 状態 | 受付番号 | 補足 |\n",
     "| --- | --- | --- |\n",
