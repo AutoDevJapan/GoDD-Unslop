@@ -452,6 +452,11 @@ fn comparison_checks_use_the_speaker_of_a_quoted_decision() {
             Err("B案で進めてよいか"),
         ),
         (
+            "僕は「A案を採用します」と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
             "私は「A案に変更します。」と決めました。先方から「B案に変更しますか？」と聞かれました。この案で進めてよいですか？",
             Some(SharingMethod::EmailAttachment),
             Err("B案で進めてよいか"),
@@ -477,6 +482,44 @@ fn comparison_checks_use_the_speaker_of_a_quoted_decision() {
             result,
             "{closing}"
         );
+        assert_eq!(approval_target(closing), target, "{closing}");
+    }
+}
+
+#[test]
+fn comparison_checks_distinguish_a_quoted_decline_from_an_undecided_choice() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    let cases = [
+        (
+            "B案のまま進めます。私は「A案に変更しません」と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案で進めます。私は「B案に変更しません」と決めました。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案で進めます。私は「B案に変更しません」と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案のまま進めます。私は「A案に変更しません」と決めました。どの案にするかは、まだ決めていません。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+    ];
+    let results = cases.each_ref().map(|(closing, _, _)| {
+        check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}"))
+    });
+    assert_eq!(
+        results,
+        cases.each_ref().map(|(_, _, expected)| *expected),
+        "{cases:?}"
+    );
+    for (closing, target, _) in cases {
         assert_eq!(approval_target(closing), target, "{closing}");
     }
 }
@@ -630,8 +673,8 @@ impl SharingMethod {
 }
 
 fn speaker_decision_text(text: &str) -> String {
-    let speaker = Regex::new(r"\A(?:今回は[、\s]*)?(?:私[はが][、\s]*)?\z").unwrap();
-    let decision = Regex::new(r"\A[、\s]*と[、\s]*(?:私[はが][、\s]*)?決めました。").unwrap();
+    let speaker = Regex::new(r"\A(?:今回は[、\s]*)?(?:[私僕][はが][、\s]*)?\z").unwrap();
+    let decision = Regex::new(r"\A[、\s]*と[、\s]*(?:[私僕][はが][、\s]*)?決めました。").unwrap();
     let mut visible = String::with_capacity(text.len());
     let mut quote_ends = Vec::new();
     let mut opening = None;
@@ -734,8 +777,9 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         }
         let ending = &statement[action.get(0).unwrap().end()..];
         match (&action["action"], ending) {
-            ("への切替", "は見送ります") | ("に切り替え", "る案は見送ります") =>
-                {}
+            ("への切替", "は見送ります")
+            | ("に切り替え", "る案は見送ります")
+            | ("に切り替え" | "に変更し", "ません") => {}
             ("への切替", _) => selected = None,
             ("にしま", "す" | "した") | (_, "ます" | "ました" | "て進めます" | "、") =>
             {
