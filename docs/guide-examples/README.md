@@ -21,3 +21,26 @@ godd-unslop rewrite answer-request.json
 資料の送付を同僚に頼む例では、相手の設定と依頼文を使います。 [相手の設定（recipient.json）](recipient.json) · [依頼文（recipient-request.json）](recipient-request.json)
 
 練習用データベースはリポジトリの外に置きます。ファイルの絶対パスを `GODD_UNSLOP_DB` に指定したら、Wiki の手順に沿って架空の同僚を登録してください。 [練習用データベースを用意する手順](https://github.com/AutoDevJapan/GoDD-Unslop/wiki/相手に合わせて書く#相手の設定を保存する)
+
+## Slack で実装方針を相談する
+
+`context.channel` に `chat` を指定し、`context.situation` に Slack に載せることと、親投稿とスレッド返信に分けることを書きます。 [通知の再試行回数を相談する入力例](slack-consultation-request.json)
+
+```sh
+godd-unslop rewrite slack-consultation-request.json
+```
+
+`rewritten_text` で「親投稿」と「スレッド返信」の見出しを探し、それぞれの本文を使います。Slack に貼り付けた後、投稿欄で改行と箇条書きを確認できます。 [Slack のメッセージ書式](https://slack.com/help/articles/202288908-Format-your-messages-in-Slack)
+
+### 親投稿
+
+> 通知の再試行回数の決め方について相談です。
+
+### スレッド返信
+
+> 一時的な障害で通知を送れなかったときの再試行回数を決めたいです。
+>
+> - **A案**は、すべての通知で再試行回数を統一します。設定は1か所で済みますが、通知ごとに調整するには別の仕組みが要ります。
+> - **B案**は、通知の種類ごとに再試行回数を設定します。設定は増えますが、重要な通知だけ再試行回数を増やせます。
+>
+> 今回は重要な通知を優先したいので、僕はB案がよいと思っています。B案で進めてもいいですか？
