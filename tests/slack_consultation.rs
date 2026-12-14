@@ -409,6 +409,40 @@ fn comparison_checks_reject_conflicting_approval_across_a_note() {
 }
 
 #[test]
+fn comparison_checks_distinguish_a_quoted_question_from_a_plan_change() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    for (closing, target, result) in [
+        (
+            "B案のまま進めます。補足ですが、「A案に変更しますか？」と聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案のまま進めます。連絡には『先方に「A案にしますか？」と聞かれました。』とありました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "「A案に変更しますか？」と聞かれたので、A案に変更します。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案に変更します。補足ですが、「B案にしますか？」と聞かれました。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+    ] {
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            result,
+            "{closing}"
+        );
+        assert_eq!(approval_target(closing), target, "{closing}");
+    }
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -556,8 +590,31 @@ impl SharingMethod {
     }
 }
 
+fn hide_quoted_speech(text: &str) -> String {
+    let mut visible = String::with_capacity(text.len());
+    let mut quote_ends = Vec::new();
+    for ch in text.chars() {
+        if matches!(ch, '「' | '『') {
+            if quote_ends.is_empty() {
+                visible.push(ch);
+            }
+            quote_ends.push(if ch == '「' { '」' } else { '』' });
+            continue;
+        }
+        if quote_ends.last() == Some(&ch) {
+            quote_ends.pop();
+        }
+        if quote_ends.is_empty() {
+            visible.push(ch);
+        }
+    }
+    visible
+}
+
 fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
-    let after_recommendation = after_recommendation.trim();
+    // Keep the outer delimiters as boundaries when hiding quoted speech.
+    let unquoted = hide_quoted_speech(after_recommendation);
+    let after_recommendation = unquoted.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
         .trim_end();
