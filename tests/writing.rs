@@ -324,6 +324,55 @@ fn leading_action_recognizes_less_formal_polite_requests() {
 }
 
 #[test]
+fn leading_action_leaves_reported_questions_alone() {
+    let request = "作業時間内にサンプルの動作を確認してもらえますか？";
+    for report in [
+        "と担当者が聞きました。",
+        "という問い合わせがありました。",
+        "とお客様が言いました。",
+        "とみんなが言いました。",
+        "と担当者からメールがありました。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}{report}");
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_recognizes_a_direct_question_before_an_independent_sentence() {
+    let request = "作業時間内にサンプルの動作を確認してもらえますか？";
+    for following in [
+        "",
+        "とりあえず担当者が聞きました。",
+        "とくに担当者が言いました。",
+        "別件で担当者からメールがありました。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}{following}");
+        let result = analyze(&text).unwrap();
+        let mut hits = result
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location");
+        let hit = hits
+            .next()
+            .unwrap_or_else(|| panic!("missing opening finding: {text:?}"));
+        assert!(hits.next().is_none(), "{text:?}");
+        assert_eq!(
+            &text[hit.start.byte..hit.end.byte],
+            ADDITIONAL_NOTICE,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn leading_action_stays_in_the_opening_paragraph() {
     for text in [
         format!("{ADDITIONAL_NOTICE}\n\n{WORK_HOURS_REQUEST}"),
