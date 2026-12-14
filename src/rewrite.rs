@@ -1,6 +1,6 @@
 //! AI rewriting uses the operator's authenticated Codex CLI, never an API key.
 use crate::{Error, QuoteScope};
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -92,21 +92,33 @@ pub fn prepare(input: &Value) -> Result<String, Error> {
 #[derive(Default)]
 struct EditableBreaks<'a> {
     ranges: Vec<Range<usize>>,
-    tables: Vec<Vec<TableRow<'a>>>,
+    tables: Vec<SectionTable<'a>>,
+    heading_counts: BTreeMap<SectionPath<'a>, usize>,
     inline_literals: BTreeMap<(LiteralKind, &'a str), usize>,
     other_html: Vec<&'a str>,
 }
 
+type SectionHeading<'a> = (HeadingLevel, &'a str, usize);
+type SectionPath<'a> = Vec<SectionHeading<'a>>;
+
+struct SectionTable<'a> {
+    section: SectionPath<'a>,
+    rows: Vec<TableRow<'a>>,
+}
+
 #[derive(Default)]
 struct TableRow<'a> {
-    label: Option<Cow<'a, str>>,
-    source: Cow<'a, str>,
+    cells: Vec<Cow<'a, str>>,
     cell_breaks: CellBreaks,
 }
 
 type CellBreaks = BTreeMap<usize, usize>;
 
 impl TableRow<'_> {
+    fn label(&self) -> &str {
+        self.cells.first().map_or("", Cow::as_ref)
+    }
+
     fn keeps_breaks(&self, original: &CellBreaks) -> bool {
         original
             .iter()
@@ -172,13 +184,11 @@ fn update_break_exclusion(event: &Event<'_>, excluded: &mut usize) {
     }
 }
 
-fn source_without_breaks<'a>(
-    text: &'a str,
-    range: Range<usize>,
-    breaks: &[Range<usize>],
-) -> Cow<'a, str> {
+fn cell_source<'a>(text: &'a str, range: Range<usize>, breaks: &[Range<usize>]) -> Cow<'a, str> {
+    // Only discard the surrounding ASCII whitespace of a parsed cell.
+    let padding = [' ', '\t', '\r', '\n'];
     if breaks.is_empty() {
-        return Cow::Borrowed(text[range].trim());
+        return Cow::Borrowed(text[range].trim_matches(padding));
     }
     let mut source = String::new();
     let mut start = range.start;
@@ -187,7 +197,7 @@ fn source_without_breaks<'a>(
         start = line_break.end;
     }
     source.push_str(&text[start..range.end]);
-    Cow::Owned(source.trim().to_owned())
+    Cow::Owned(source.trim_matches(padding).to_owned())
 }
 
 fn collect_editable_breaks<'a>(
@@ -201,8 +211,8 @@ fn collect_editable_breaks<'a>(
     let answer_quotes =
         crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs);
     let mut row = TableRow::default();
-    let mut column = 0;
-    let mut row_first_break = 0;
+    let mut section = SectionPath::new();
+    let mut list_depth = 0;
     let mut excluded = 0;
     let mut in_cell = false;
     let mut in_paragraph = false;
@@ -214,27 +224,33 @@ fn collect_editable_breaks<'a>(
         update_break_exclusion(&event, &mut excluded);
         let range = range.start + prefix..range.end + prefix;
         match event {
-            Event::Start(Tag::Table(_)) if excluded == 0 => breaks.tables.push(Vec::new()),
-            Event::Start(Tag::TableHead | Tag::TableRow) => {
-                row = TableRow::default();
-                if matches!(event, Event::Start(Tag::TableRow)) {
-                    row.label = Some(Cow::Borrowed(""));
-                }
-                column = 0;
-                row_first_break = breaks.ranges.len();
+            Event::Start(Tag::List(_)) => list_depth += 1,
+            Event::End(TagEnd::List(_)) => list_depth -= 1,
+            Event::Start(Tag::Heading { level, .. }) if excluded == 0 && list_depth == 0 => {
+                section.truncate(section.partition_point(|(parent, _, _)| *parent < level));
+                let heading = text[range].trim();
+                section.push((level, heading, 0));
+                let count = breaks.heading_counts.entry(section.clone()).or_default();
+                section.pop();
+                section.push((level, heading, *count));
+                *count += 1;
             }
+            Event::Start(Tag::Table(_)) if excluded == 0 => breaks.tables.push(SectionTable {
+                section: section.clone(),
+                rows: Vec::new(),
+            }),
+            Event::Start(Tag::TableHead | Tag::TableRow) => row = TableRow::default(),
             Event::End(TagEnd::TableHead | TagEnd::TableRow) if excluded == 0 => {
-                row.source = source_without_breaks(text, range, &breaks.ranges[row_first_break..]);
                 breaks
                     .tables
                     .last_mut()
                     .expect("a table row belongs to a table")
+                    .rows
                     .push(std::mem::take(&mut row));
             }
             Event::Start(Tag::TableCell | Tag::Paragraph) => {
                 in_cell = matches!(event, Event::Start(Tag::TableCell));
                 in_paragraph = !in_cell;
-                column += usize::from(in_cell);
                 first_break = breaks.ranges.len();
                 has_other_html = false;
             }
@@ -244,14 +260,12 @@ fn collect_editable_breaks<'a>(
                 if has_other_html {
                     breaks.ranges.truncate(first_break);
                 }
-                if in_cell {
+                if in_cell && excluded == 0 {
                     let cell_breaks = &breaks.ranges[first_break..];
-                    if column == 1 && row.label.is_some() {
-                        row.label = Some(source_without_breaks(text, range, cell_breaks));
-                    }
                     if !cell_breaks.is_empty() {
-                        row.cell_breaks.insert(column, cell_breaks.len());
+                        row.cell_breaks.insert(row.cells.len(), cell_breaks.len());
                     }
+                    row.cells.push(cell_source(text, range, cell_breaks));
                 }
                 in_cell = false;
                 in_paragraph = false;
@@ -434,16 +448,20 @@ type TableRows<'a> = Vec<&'a TableRow<'a>>;
 
 fn rows_by_label<'a>(table: &'a [TableRow<'a>]) -> BTreeMap<Option<&'a str>, TableRows<'a>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for row in table {
-        groups.entry(row.label.as_deref()).or_default().push(row);
+    for (index, row) in table.iter().enumerate() {
+        let label = (index > 0).then(|| row.label());
+        groups.entry(label).or_default().push(row);
     }
     groups
 }
 
-fn rows_by_source(rows: TableRows<'_>) -> BTreeMap<&str, TableRows<'_>> {
+fn group_by<T, Key: Ord>(
+    items: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> Key,
+) -> BTreeMap<Key, Vec<T>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for row in rows {
-        groups.entry(row.source.as_ref()).or_default().push(row);
+    for item in items {
+        groups.entry(key(&item)).or_default().push(item);
     }
     groups
 }
@@ -475,11 +493,11 @@ fn unmatched_layouts<T: Copy, Layout: Ord>(
 }
 
 fn keeps_row_breaks(original: TableRows<'_>, rewritten: TableRows<'_>) -> bool {
-    let mut rewritten = rows_by_source(rewritten);
+    let mut rewritten = group_by(rewritten, |row| row.cells.as_slice());
     let mut unmatched_original = Vec::new();
     let mut unmatched_rewritten = Vec::new();
     // Match unchanged row text first, ignoring only editable cell breaks.
-    for (source, rows) in rows_by_source(original) {
+    for (source, rows) in group_by(original, |row| row.cells.as_slice()) {
         let candidates = rewritten.remove(source).unwrap_or_default();
         let (rows, candidates) = unmatched_layouts(rows, candidates, |row| &row.cell_breaks);
         let paired = rows.len().min(candidates.len());
@@ -516,7 +534,7 @@ fn keeps_row_breaks(original: TableRows<'_>, rewritten: TableRows<'_>) -> bool {
             .all(|row| &row.cell_breaks == required)
 }
 
-fn keeps_breaks_in_table(original: &[TableRow<'_>], rewritten: &[TableRow<'_>]) -> bool {
+fn keeps_answer_table_breaks(original: &[TableRow<'_>], rewritten: &[TableRow<'_>]) -> bool {
     let mut rewritten = rows_by_label(rewritten);
     rows_by_label(original)
         .into_iter()
@@ -528,41 +546,205 @@ fn keeps_breaks_in_table(original: &[TableRow<'_>], rewritten: &[TableRow<'_>]) 
         })
 }
 
+fn keeps_ordinary_table_breaks(original: &[TableRow<'_>], rewritten: &[TableRow<'_>]) -> bool {
+    if !needs_table_breaks(original) {
+        return true;
+    }
+    let (Some((header, original)), Some((revised_header, rewritten))) =
+        (original.split_first(), rewritten.split_first())
+    else {
+        return false;
+    };
+    if header.cells.len() != revised_header.cells.len()
+        || !revised_header.keeps_breaks(&header.cell_breaks)
+    {
+        return false;
+    }
+    let mut columns = StructuralMatches::new(header.cells.len(), revised_header.cells.len());
+    columns.match_keys(
+        header
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, label)| !label.is_empty()),
+        revised_header
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, label)| !label.is_empty()),
+        true,
+    );
+    if columns
+        .original
+        .iter()
+        .enumerate()
+        .any(|(index, candidate)| candidate.is_some_and(|candidate| candidate != index))
+    {
+        return false;
+    }
+    // Lock unchanged rows and unique labels before using their structural order.
+    let mut rows = StructuralMatches::new(original.len(), rewritten.len());
+    rows.match_keys(
+        original
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (index, row.cells.as_slice())),
+        rewritten
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (index, row.cells.as_slice())),
+        false,
+    );
+    rows.match_keys(
+        original
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| (!row.label().is_empty()).then_some((index, row.label()))),
+        rewritten
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| (!row.label().is_empty()).then_some((index, row.label()))),
+        true,
+    );
+    rows.match_remaining_positions();
+    original.iter().enumerate().all(|(index, row)| {
+        row.cell_breaks.is_empty()
+            || rows.original[index]
+                .is_some_and(|candidate| rewritten[candidate].keeps_breaks(&row.cell_breaks))
+    })
+}
+
+struct StructuralMatches {
+    original: Vec<Option<usize>>,
+    used: Vec<bool>,
+}
+
+impl StructuralMatches {
+    fn new(original_len: usize, rewritten_len: usize) -> Self {
+        Self {
+            original: vec![None; original_len],
+            used: vec![false; rewritten_len],
+        }
+    }
+
+    fn match_keys<Key: Ord>(
+        &mut self,
+        original: impl IntoIterator<Item = (usize, Key)>,
+        rewritten: impl IntoIterator<Item = (usize, Key)>,
+        unique_only: bool,
+    ) {
+        fn available_keys<Key: Ord>(
+            entries: impl IntoIterator<Item = (usize, Key)>,
+            available: impl Fn(usize) -> bool,
+        ) -> BTreeMap<Key, Vec<usize>> {
+            let mut keys: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for (index, key) in entries {
+                if available(index) {
+                    keys.entry(key).or_default().push(index);
+                }
+            }
+            keys
+        }
+        let original = available_keys(original, |index| self.original[index].is_none());
+        let mut rewritten = available_keys(rewritten, |index| !self.used[index]);
+        for (key, originals) in original {
+            let Some(candidates) = rewritten.remove(&key) else {
+                continue;
+            };
+            if unique_only && (originals.len() != 1 || candidates.len() != 1) {
+                continue;
+            }
+            for (index, candidate) in originals.into_iter().zip(candidates) {
+                self.original[index] = Some(candidate);
+                self.used[candidate] = true;
+            }
+        }
+    }
+
+    fn match_remaining_positions(&mut self) {
+        if self.original.len() != self.used.len() {
+            return;
+        }
+        let mut originals = self
+            .original
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_none());
+        let mut candidates = self.used.iter().enumerate().filter(|(_, used)| !**used);
+        if let (Some((index, _)), Some((candidate, _))) = (originals.next(), candidates.next())
+            && originals.next().is_none()
+            && candidates.next().is_none()
+        {
+            self.original[index] = Some(candidate);
+            return;
+        }
+        for (index, candidate) in self.original.iter_mut().enumerate() {
+            if candidate.is_none() && !self.used[index] {
+                *candidate = Some(index);
+            }
+        }
+    }
+
+    fn match_cues<Key: Ord>(
+        &mut self,
+        original: BTreeMap<Key, Option<usize>>,
+        rewritten: &BTreeMap<Key, Option<usize>>,
+    ) -> bool {
+        for (cue, original) in original {
+            let (Some(index), Some(&Some(candidate))) = (original, rewritten.get(&cue)) else {
+                continue;
+            };
+            if self.original[index] == Some(candidate) {
+                continue;
+            }
+            if self.original[index].is_some() || self.used[candidate] {
+                return false;
+            }
+            self.original[index] = Some(candidate);
+            self.used[candidate] = true;
+        }
+        true
+    }
+}
+
 type Table<'a> = &'a [TableRow<'a>];
 
-fn tables_by_header<'a>(document: &'a EditableBreaks<'a>) -> BTreeMap<&'a str, Vec<Table<'a>>> {
+fn tables_by_header<'a>(tables: Vec<Table<'a>>) -> BTreeMap<&'a [Cow<'a, str>], Vec<Table<'a>>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for table in &document.tables {
+    for table in tables {
         if let Some(header) = table.first() {
             groups
-                .entry(header.source.as_ref())
+                .entry(header.cells.as_slice())
                 .or_default()
-                .push(table.as_slice());
+                .push(table);
         }
     }
     groups
 }
 
-fn table_key(table: Table<'_>) -> Vec<&str> {
-    let mut rows: Vec<_> = table[1..].iter().map(|row| row.source.as_ref()).collect();
+type RowSource<'a> = &'a [Cow<'a, str>];
+type TableSource<'a> = (RowSource<'a>, Vec<RowSource<'a>>);
+
+fn table_key(table: Table<'_>) -> TableSource<'_> {
+    let mut rows: Vec<_> = table[1..].iter().map(|row| row.cells.as_slice()).collect();
     rows.sort_unstable();
-    rows
+    (table[0].cells.as_slice(), rows)
 }
 
-fn table_layout(table: Table<'_>) -> Vec<(&str, &CellBreaks)> {
-    let mut rows: Vec<_> = table
+fn table_layout(table: Table<'_>) -> (&CellBreaks, Vec<(RowSource<'_>, &CellBreaks)>) {
+    let mut rows: Vec<_> = table[1..]
         .iter()
-        .map(|row| (row.source.as_ref(), &row.cell_breaks))
+        .map(|row| (row.cells.as_slice(), &row.cell_breaks))
         .collect();
     rows.sort_unstable();
-    rows
+    (&table[0].cell_breaks, rows)
 }
 
 fn needs_table_breaks(table: Table<'_>) -> bool {
     table.iter().any(|row| !row.cell_breaks.is_empty())
 }
 
-fn unchanged_tables(tables: Vec<Table<'_>>) -> BTreeMap<Vec<&str>, Vec<Table<'_>>> {
+fn unchanged_tables(tables: Vec<Table<'_>>) -> BTreeMap<TableSource<'_>, Vec<Table<'_>>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for table in tables {
         groups.entry(table_key(table)).or_default().push(table);
@@ -570,19 +752,29 @@ fn unchanged_tables(tables: Vec<Table<'_>>) -> BTreeMap<Vec<&str>, Vec<Table<'_>
     groups
 }
 
-fn table_cues<'a>(tables: &[Table<'a>]) -> BTreeMap<(bool, &'a str), Option<usize>> {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum TableCue<'a> {
+    Header(RowSource<'a>),
+    Row(RowSource<'a>),
+    Label(&'a str),
+}
+
+fn table_cues<'a>(
+    tables: impl IntoIterator<Item = (usize, Table<'a>)>,
+) -> BTreeMap<TableCue<'a>, Option<usize>> {
     let mut cues = BTreeMap::new();
-    for (index, table) in tables.iter().enumerate() {
+    for (index, table) in tables {
+        let mut add = |cue| {
+            let table = cues.entry(cue).or_insert(Some(index));
+            if *table != Some(index) {
+                *table = None;
+            }
+        };
+        add(TableCue::Header(table[0].cells.as_slice()));
         for row in &table[1..] {
-            let source = Some(row.source.as_ref());
-            let label = row.label.as_deref().filter(|label| !label.is_empty());
-            for (is_label, value) in [(false, source), (true, label)] {
-                if let Some(value) = value {
-                    let table = cues.entry((is_label, value)).or_insert(Some(index));
-                    if *table != Some(index) {
-                        *table = None;
-                    }
-                }
+            add(TableCue::Row(row.cells.as_slice()));
+            if !row.label().is_empty() {
+                add(TableCue::Label(row.label()));
             }
         }
     }
@@ -593,28 +785,18 @@ fn keeps_breaks_in_remaining_tables(original: Vec<Table<'_>>, rewritten: Vec<Tab
     if !original.iter().copied().any(needs_table_breaks) {
         return true;
     }
-    let original_cues = table_cues(&original);
-    let rewritten_cues = table_cues(&rewritten);
-    let mut pairs = vec![None; original.len()];
-    let mut used = vec![false; rewritten.len()];
-    for (cue, original) in original_cues {
-        let (Some(original), Some(&Some(candidate))) = (original, rewritten_cues.get(&cue)) else {
-            continue;
-        };
-        if pairs[original] == Some(candidate) {
-            continue;
-        }
-        if pairs[original].is_some() || used[candidate] {
-            return false;
-        }
-        pairs[original] = Some(candidate);
-        used[candidate] = true;
+    let mut matches = StructuralMatches::new(original.len(), rewritten.len());
+    if !matches.match_cues(
+        table_cues(original.iter().copied().enumerate()),
+        &table_cues(rewritten.iter().copied().enumerate()),
+    ) {
+        return false;
     }
 
     let mut unmatched = Vec::new();
-    for (table, candidate) in original.into_iter().zip(pairs) {
+    for (table, candidate) in original.into_iter().zip(matches.original) {
         if let Some(candidate) = candidate {
-            if !keeps_breaks_in_table(table, rewritten[candidate]) {
+            if !keeps_answer_table_breaks(table, rewritten[candidate]) {
                 return false;
             }
         } else {
@@ -623,18 +805,18 @@ fn keeps_breaks_in_remaining_tables(original: Vec<Table<'_>>, rewritten: Vec<Tab
     }
     let candidates: Vec<_> = rewritten
         .into_iter()
-        .zip(used)
+        .zip(matches.used)
         .filter_map(|(table, used)| (!used).then_some(table))
         .collect();
     match (unmatched.as_slice(), candidates.as_slice()) {
-        ([original], [rewritten]) => keeps_breaks_in_table(original, rewritten),
+        ([original], [rewritten]) => keeps_answer_table_breaks(original, rewritten),
         _ => !unmatched.into_iter().any(needs_table_breaks),
     }
 }
 
-fn keeps_table_group_breaks(original: Vec<Table<'_>>, rewritten: Vec<Table<'_>>) -> bool {
+fn keeps_answer_table_group_breaks(original: Vec<Table<'_>>, rewritten: Vec<Table<'_>>) -> bool {
     if let ([original], [rewritten]) = (original.as_slice(), rewritten.as_slice()) {
-        return keeps_breaks_in_table(original, rewritten);
+        return keeps_answer_table_breaks(original, rewritten);
     }
     let mut rewritten = unchanged_tables(rewritten);
     let mut unmatched_original = Vec::new();
@@ -647,7 +829,7 @@ fn keeps_table_group_breaks(original: Vec<Table<'_>>, rewritten: Vec<Table<'_>>)
         if tables
             .iter()
             .zip(&candidates)
-            .any(|(original, rewritten)| !keeps_breaks_in_table(original, rewritten))
+            .any(|(original, rewritten)| !keeps_answer_table_breaks(original, rewritten))
         {
             return false;
         }
@@ -658,18 +840,116 @@ fn keeps_table_group_breaks(original: Vec<Table<'_>>, rewritten: Vec<Table<'_>>)
     keeps_breaks_in_remaining_tables(unmatched_original, unmatched_rewritten)
 }
 
-fn keeps_table_cell_breaks(before: &EditableBreaks<'_>, after: &EditableBreaks<'_>) -> bool {
-    if !before.tables.iter().any(|table| needs_table_breaks(table)) {
-        return true;
+fn keeps_ordinary_section_breaks(original: &[Table<'_>], rewritten: &[Table<'_>]) -> bool {
+    let mut matches = StructuralMatches::new(original.len(), rewritten.len());
+    matches.match_keys(
+        original.iter().copied().map(table_exact_key).enumerate(),
+        rewritten.iter().copied().map(table_exact_key).enumerate(),
+        false,
+    );
+    matches.match_keys(
+        original.iter().copied().map(table_key).enumerate(),
+        rewritten.iter().copied().map(table_key).enumerate(),
+        false,
+    );
+    let before = table_cues(
+        original
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(index, _)| matches.original[*index].is_none()),
+    );
+    let after = table_cues(
+        rewritten
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(index, _)| !matches.used[*index]),
+    );
+    if !matches.match_cues(before, &after) {
+        return false;
     }
-    let mut rewritten = tables_by_header(after);
-    tables_by_header(before)
+    matches.match_remaining_positions();
+    original.iter().enumerate().all(|(index, table)| {
+        !needs_table_breaks(table)
+            || matches.original[index]
+                .is_some_and(|candidate| keeps_ordinary_table_breaks(table, rewritten[candidate]))
+    })
+}
+
+fn table_exact_key(table: Table<'_>) -> Vec<RowSource<'_>> {
+    table.iter().map(|row| row.cells.as_slice()).collect()
+}
+
+fn keeps_answer_section_breaks(original: Vec<Table<'_>>, rewritten: Vec<Table<'_>>) -> bool {
+    let mut rewritten = tables_by_header(rewritten);
+    tables_by_header(original)
         .into_iter()
         .all(|(header, original)| {
             !original.iter().copied().any(needs_table_breaks)
                 || rewritten
                     .remove(header)
-                    .is_some_and(|rows| keeps_table_group_breaks(original, rows))
+                    .is_some_and(|tables| keeps_answer_table_group_breaks(original, tables))
+        })
+}
+
+fn tables_by_section<'a>(
+    document: &'a EditableBreaks<'a>,
+) -> BTreeMap<&'a [SectionHeading<'a>], Vec<Table<'a>>> {
+    let mut sections: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for table in &document.tables {
+        if !table.rows.is_empty() {
+            sections
+                .entry(table.section.as_slice())
+                .or_default()
+                .push(table.rows.as_slice());
+        }
+    }
+    sections
+}
+
+fn heading_occurrences_match(
+    before: &EditableBreaks<'_>,
+    after: &EditableBreaks<'_>,
+    section: &[SectionHeading<'_>],
+) -> bool {
+    let mut prefix = SectionPath::new();
+    for &(level, title, occurrence) in section {
+        prefix.push((level, title, 0));
+        if before.heading_counts.get(&prefix) != after.heading_counts.get(&prefix) {
+            return false;
+        }
+        prefix.pop();
+        prefix.push((level, title, occurrence));
+    }
+    true
+}
+
+fn keeps_table_cell_breaks(
+    before: &EditableBreaks<'_>,
+    after: &EditableBreaks<'_>,
+    answer: bool,
+) -> bool {
+    if !before
+        .tables
+        .iter()
+        .any(|table| needs_table_breaks(&table.rows))
+    {
+        return true;
+    }
+    let mut rewritten = tables_by_section(after);
+    tables_by_section(before)
+        .into_iter()
+        .all(|(section, original)| {
+            !original.iter().copied().any(needs_table_breaks)
+                || (heading_occurrences_match(before, after, section)
+                    && rewritten.remove(section).is_some_and(|candidate| {
+                        if answer {
+                            keeps_answer_section_breaks(original, candidate)
+                        } else {
+                            keeps_ordinary_section_breaks(&original, &candidate)
+                        }
+                    }))
         })
 }
 
@@ -726,7 +1006,7 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
     let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
     let before = editable_breaks(original);
     let after = editable_breaks(rewritten);
-    if !keeps_table_cell_breaks(&before, &after) {
+    if !keeps_table_cell_breaks(&before, &after, answer) {
         return Err(Error(protected_error));
     }
     // Apply the break rule only when the other HTML matches.
