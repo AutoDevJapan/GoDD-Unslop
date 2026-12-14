@@ -168,6 +168,50 @@ fn comparison_checks_reject_inversions_and_an_unspecific_decision() {
 }
 
 #[test]
+fn comparison_checks_reject_a_requirement_negated_after_a_comma() {
+    let options = EXAMPLE_OPTIONS.replace(
+        "閲覧権限の管理が必要です。",
+        "閲覧権限の管理が必要、というわけではありません。",
+    );
+    assert_eq!(
+        check_comparison(&options, EXAMPLE_DECISION),
+        Err("B案の短所")
+    );
+}
+
+#[test]
+fn comparison_checks_distinguish_approval_from_availability() {
+    for question in [
+        "B案で都合のいい曜日はいつですか？",
+        "B案では何曜日がいいですか？",
+    ] {
+        let decision = EXAMPLE_DECISION.replace("B案で進めてもいいですか？", question);
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &decision),
+            Err("B案で進めてよいか"),
+            "{question}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_reject_a_reason_attached_to_another_action() {
+    for decision in [
+        concat!(
+            "来週から使いたいので、今週はA案で試しますが、それとは別に私はB案を推奨します。",
+            "B案で進めてもいいですか？",
+        ),
+        "B案を推奨します。A案で試すのは、来週から使いたいからです。B案で進めてもいいですか？",
+    ] {
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, decision),
+            Err("B案を選びたい理由"),
+            "{decision}"
+        );
+    }
+}
+
+#[test]
 fn comparison_checks_accept_different_wording_for_the_same_points() {
     let options = concat!(
         "- A案はCSVを添付してメールで送ります。即日開始できる一方、更新のたびに手作業で送信が必要です。\n",
@@ -177,6 +221,8 @@ fn comparison_checks_accept_different_wording_for_the_same_points() {
     for decision in [
         "B案を勧めます。来週から利用したいからです。\nこの案で進めてよいでしょうか。",
         "来週には使い始めたいです。そのためB案を提案します。B案の採用でどうでしょうか？",
+        "来週から使い始めたいので、私はB案を推奨します。B案を採用してもよろしいでしょうか？",
+        "来週から運用を始めたいので、今回はB案で進めたいです。B案で進めて問題ないでしょうか？",
     ] {
         assert_eq!(check_comparison(options, decision), Ok(()), "{decision}");
     }
@@ -217,11 +263,6 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
             "B案の長所",
         ),
         (
-            b,
-            r"(?:閲覧権限|アクセス権)[^。\n]*管理[^。\n]*(?:必要(?:です|になります)?|要ります|要る|欠かせません)",
-            "B案の短所",
-        ),
-        (
             c,
             r"期間[^。\n]*(?:絞り込め|絞れ|指定でき)(?:る|ます)?",
             "C案の長所",
@@ -236,19 +277,36 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
             return Err(meaning);
         }
     }
+    // A comma can introduce a denial of the permission requirement.
+    let sentence_end = r"(?:[。\n]|$)";
+    let permission_required = format!(
+        concat!(
+            r"(?:閲覧権限|アクセス権)(?:の管理[がは]?|を管理する)[ \t]*",
+            r"(?:必要{end}|(?:必要です|必要になります|要ります|要る|欠かせません)",
+            r"(?:{end}|が|一方|ものの|けれど))",
+        ),
+        end = sentence_end,
+    );
+    if !matches(b, &permission_required) {
+        return Err("B案の短所");
+    }
 
-    let next_week = r"来週[^。？！?]*(?:使い(?:始め)?たい|利用(?:し|を始め)たい|始めたい)";
+    let next_week = concat!(
+        r"来週(?:から|には|に)?\s*",
+        r"(?:使い(?:始め)?たい|利用したい|(?:運用|利用)を始めたい|始めたい)",
+    );
     let proposal = concat!(
         r"B案(?:が(?:よい|良い|いい|よさそう|良さそう)",
         r"|を(?:勧めます|勧めたい|すすめます|推します|推奨します|提案します|選びたい)",
         r"|で進めたい|にしたい)(?:です|と思(?:う|います|っています)|と考えています)?",
     );
-    // Accept the reason before the proposal or in the sentence explaining it.
+    // Keep the reason next to B's proposal so it cannot belong to another action.
+    let proposal_prefix = r"(?:(?:今回は|(?:僕|私)(?:は|としては))[、\s]*)?";
     let reason_first = format!(
-        r"{next_week}[^。？！?]*(?:ので|から|ため|。\s*そのため)[^。？！?]*{proposal}{clause_end}"
+        r"{next_week}(?:ので|から|ため|(?:です)?。\s*そのため)[、\s]*{proposal_prefix}{proposal}{sentence_end}"
     );
     let proposal_first = format!(
-        r"{proposal}。\s*[^。？！?]*{next_week}[^。？！?]*(?:からです|ためです|が理由です){clause_end}"
+        r"{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
     if !matches(decision, &reason_first) && !matches(decision, &proposal_first) {
         return Err("B案を選びたい理由");
@@ -260,15 +318,16 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         .next()
         .unwrap()
         .trim();
+    let approval = concat!(
+        r"(?:B案|この案|共有フォルダー?)",
+        r"(?:(?:で(?:進めて(?:も)?)?|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
+        r"(?:よい|良い|いい|よろしい|大丈夫|問題(?:は|が)?(?:ない|ありません))",
+        r"(?:ですか|でしょうか|か)?",
+        r"|(?:で(?:進めるのは)?|の採用で)(?:どうですか|どうでしょうか?|いかが(?:でしょうか)?)",
+        r"|(?:で進め|を採用し|を選び)ますか|に賛成ですか)$",
+    );
     if !(decision.ends_with(['？', '?']) || question.ends_with('か'))
-        || !matches(
-            question,
-            concat!(
-                r"(?:B案|この案|共有フォルダー?)(?:で|を|に|の採用)[^。？！?]*",
-                r"(?:よい|よろしい|良い|いい|大丈夫|問題(?:は|が)?(?:ない|ありません)|いかが",
-                r"|どうでしょう|どうですか|賛成|進めますか|採用しますか|選びますか)",
-            ),
-        )
+        || !matches(question, approval)
     {
         return Err("B案で進めてよいか");
     }
