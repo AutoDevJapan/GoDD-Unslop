@@ -646,6 +646,13 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
             .find_iter(&text[..paragraph_end])
             .map(|m| m.range()),
     );
+    protected.extend(format::html_literals(text));
+    if protected
+        .iter()
+        .any(|span| span.start < end && start < span.end)
+    {
+        return None;
+    }
     let editable = editable_ranges(paragraph_prose.to_vec(), &mut protected);
     let mut editable = &editable[editable.partition_point(|span| span.end <= end)..];
 
@@ -686,13 +693,18 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
     let (sentence, rest) = following
         .split_once(['。', '！', '？', '!', '?'])
         .unwrap_or((&following, ""));
-    let sentence = sentence.trim_end();
-    let attribution = rest
-        .trim_start()
-        .strip_prefix('と')
-        .unwrap_or("")
-        .trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace());
-    let reported = [
+    let request = ["ください", "下さい", "いただけますか", "てもらえますか"]
+        .iter()
+        .any(|ending| sentence.trim_end().ends_with(ending));
+    (request && !has_speech_attribution(rest)).then_some(start..end)
+}
+
+fn has_speech_attribution(rest: &str) -> bool {
+    let Some(attribution) = rest.trim_start().strip_prefix('と') else {
+        return false;
+    };
+    let attribution = attribution.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace());
+    if [
         "言いま",
         "言った",
         "言ってい",
@@ -709,11 +721,25 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
         "メール",
     ]
     .iter()
-    .any(|prefix| attribution.starts_with(prefix));
-    let request = ["ください", "下さい", "いただけますか"]
-        .iter()
-        .any(|ending| sentence.ends_with(ending));
-    (request && !reported).then_some(start..end)
+    .any(|prefix| attribution.starts_with(prefix))
+    {
+        return true;
+    }
+
+    static REPORT: OnceLock<regex::Regex> = OnceLock::new();
+    REPORT
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?x)\A(?:
+                    いう(?:連絡|案内|報告)が(?:ありました|あった)
+                    | [\p{Han}\p{Katakana}ー]+(?:さん)?[がは][\s、]*
+                        (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
+                        | 言(?:いました|った) | 書(?:きました|いた))
+                )",
+            )
+            .expect("constant reported speech pattern")
+        })
+        .is_match(attribution)
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {

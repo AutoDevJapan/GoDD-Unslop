@@ -69,7 +69,7 @@ fn delimited_records(text: &str, delimiter: char) -> bool {
                 })))
 }
 
-fn html_literals(text: &str) -> Vec<std::ops::Range<usize>> {
+pub(super) fn html_literals(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut open: Vec<(&str, usize)> = Vec::new();
     let prefix = if text.starts_with('\u{feff}') {

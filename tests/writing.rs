@@ -128,6 +128,7 @@ fn leading_action_leaves_clear_requests_and_factual_reports_alone() {
         "昨日の問い合わせには追加の対応がありました。担当者が返金を承認しました。".into(),
         format!("{ADDITIONAL_NOTICE}担当者が確認を終えました。"),
         format!("{ADDITIONAL_NOTICE}担当者は確認してくださいと伝えました。"),
+        format!("{ADDITIONAL_NOTICE}参加者は記念品をもらえますか？"),
         format!("資料の配布を開始しました。{ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}"),
         format!("{ADDITIONAL_NOTICE}準備は完了しました。{WORK_HOURS_REQUEST}"),
         format!("{ADDITIONAL_NOTICE}準備は完了しました?{WORK_HOURS_REQUEST}"),
@@ -196,6 +197,7 @@ fn leading_action_recognizes_polite_requests_and_sentences_without_a_final_stop(
         "作業時間内にサンプルの動作をご確認いただけますか。",
         "作業時間内にサンプルの動作を確認してください",
         "作業時間内にサンプルをご確認ください。と言っても、難しければ明日で大丈夫です。",
+        "作業時間内にサンプルをご確認ください！とりあえず担当者が案内します。",
     ] {
         let text = format!("{ADDITIONAL_NOTICE}{request}");
         assert!(
@@ -248,6 +250,77 @@ fn leading_action_ignores_reported_speech() {
             "{text:?}"
         );
     }
+}
+
+#[test]
+fn leading_action_ignores_requests_inside_inline_html_literals() {
+    for tag in ["q", "code"] {
+        let text = format!(
+            "{ADDITIONAL_NOTICE}担当者は<{tag}>{WORK_HOURS_REQUEST}</{tag}>とメールに書きました。"
+        );
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_recognizes_a_request_with_an_html_code_reference() {
+    let text = format!(
+        "{ADDITIONAL_NOTICE}作業時間内に<code>確認しますか？</code>の表示を確認してください。"
+    );
+    let analysis = analyze(&text).unwrap();
+    let hits: Vec<_> = analysis
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "reader.result_location")
+        .collect();
+    assert_eq!(hits.len(), 1, "{text:?}");
+    assert_eq!(
+        &text[hits[0].start.byte..hits[0].end.byte],
+        ADDITIONAL_NOTICE
+    );
+}
+
+#[test]
+fn leading_action_ignores_attribution_with_a_speaker_or_report() {
+    for report in [
+        "作業時間内にサンプルの動作をご確認ください！と担当者が案内しました。",
+        "作業時間内にサンプルの動作をご確認ください！という連絡がありました。",
+        "作業時間内にサンプルの動作を確認してもらえますか？と、運営が尋ねました。",
+        "作業時間内にサンプルの動作をご確認ください！と田中さんが言いました。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{report}");
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_recognizes_less_formal_polite_requests() {
+    let text = format!("{ADDITIONAL_NOTICE}作業時間内にサンプルの動作を確認してもらえますか？");
+    let analysis = analyze(&text).unwrap();
+    let hits: Vec<_> = analysis
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "reader.result_location")
+        .collect();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        &text[hits[0].start.byte..hits[0].end.byte],
+        ADDITIONAL_NOTICE
+    );
 }
 
 #[test]
