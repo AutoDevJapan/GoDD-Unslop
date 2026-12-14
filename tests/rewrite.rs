@@ -800,6 +800,71 @@ fn ordinary_rewrite_keeps_a_break_with_its_named_row_when_statuses_change() {
     }
 }
 
+const STATUS_FIRST_TABLE: &str = concat!(
+    "| 状態 | 受付番号 | 補足 |\n",
+    "| --- | --- | --- |\n",
+    "| 処理済み | 101 | 確認しました。<br>完了通知を送信しました。 |\n",
+    "| 完了 | 102 | 記録済みです。 |",
+);
+const STATUS_FIRST_REVISED: &str = concat!(
+    "| 状態 | 受付番号 | 補足 |\n",
+    "| --- | --- | --- |\n",
+    "| 完了 | 101 | 確認しました。<br>完了通知を送信しました。 |\n",
+    "| 対応済み | 102 | 記録済みです。 |",
+);
+
+#[test]
+fn ordinary_rewrite_follows_receipt_number_when_the_first_column_reuses_a_status() {
+    let request = json!({"text": STATUS_FIRST_TABLE});
+    for status in ["対応済み", "完了", "処理済み"] {
+        let revised = STATUS_FIRST_REVISED.replace("対応済み", status);
+        let moved = revised
+            .replace("確認しました。<br>", "確認しました。")
+            .replace("記録済みです。", "記録<br>済みです。");
+        assert!(
+            render_markdown(&revised)
+                .contains("<td>101</td><td>確認しました。<br>完了通知を送信しました。</td>")
+        );
+        assert!(render_markdown(&moved).contains("<td>102</td><td>記録<br>済みです。</td>"));
+        let kept = finish(&request, &revised);
+        let moved = finish(&request, &moved);
+        assert_eq!(
+            (kept.is_ok(), moved.is_ok()),
+            (true, false),
+            "the break belongs to receipt 101 after setting receipt 102 to {status}"
+        );
+        assert_eq!(kept.unwrap()["rewritten_text"], revised);
+    }
+    let duplicate_number = STATUS_FIRST_REVISED.replace("| 102 |", "| 101 |");
+    assert!(finish(&request, &duplicate_number).is_err());
+}
+
+#[test]
+fn ordinary_rewrite_rejects_replacing_a_distinct_row_with_a_duplicate_label() {
+    let original = concat!(
+        "| 手続き | 状態 | 補足 |\n",
+        "| --- | --- | --- |\n",
+        "| 申請 | 処理済み | 通知しました。<br>控えを保存しました。 |\n",
+        "| 照会 | 完了 | 資料を返しました。 |",
+    );
+    let revised = concat!(
+        "| 手続き | 状態 | 補足 |\n",
+        "| --- | --- | --- |\n",
+        "| 申請 | 完了 | 資料を返しました。 |\n",
+        "| 申請 | 処理済み | 通知しました。<br>控えを保存しました。 |",
+    );
+    let request = json!({"text": original});
+    assert!(finish(&request, revised).is_err());
+
+    let replaced_in_place = original.replace("| 照会 |", "| 申請 |");
+    assert!(finish(&request, &replaced_in_place).is_err());
+    let distinct_label = original.replace("| 照会 |", "| 予約の照会 |");
+    assert_eq!(
+        finish(&request, &distinct_label).unwrap()["rewritten_text"],
+        distinct_label
+    );
+}
+
 const RECEIPT_CHANNEL_TABLE: &str = concat!(
     "| 手続き | 経路 | 結果 |\n",
     "| --- | --- | --- |\n",

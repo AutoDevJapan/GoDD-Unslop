@@ -666,6 +666,70 @@ fn rows_by_label<'a>(table: Table<'a>) -> BTreeMap<&'a str, Vec<&'a TableRow<'a>
     groups
 }
 
+fn rows_by_receipt_number<'a>(
+    rows: &'a [TableRow<'a>],
+    column: usize,
+) -> Option<BTreeMap<&'a str, usize>> {
+    let mut identifiers = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let value = row.cells.get(column)?.as_ref();
+        if value.is_empty() || identifiers.insert(value, index).is_some() {
+            return None;
+        }
+    }
+    Some(identifiers)
+}
+
+fn keeps_receipt_row_breaks(original: Table<'_>, rewritten: Table<'_>) -> Option<bool> {
+    let rows = &original[1..];
+    let revised = &rewritten[1..];
+    if rows.iter().all(|row| row.cell_breaks.is_empty()) {
+        return None;
+    }
+    let mut columns = original[0]
+        .cells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, heading)| (heading == "受付番号").then_some(index));
+    let column = columns.next()?;
+    if columns.next().is_some() {
+        return None;
+    }
+    let identifiers = rows_by_receipt_number(rows, column)?;
+    let Some(candidates) = rows_by_receipt_number(revised, column) else {
+        return Some(false);
+    };
+    Some(identifiers.into_iter().all(|(identifier, source)| {
+        let breaks = &rows[source].cell_breaks;
+        breaks.is_empty()
+            || candidates
+                .get(identifier)
+                .is_some_and(|&target| revised[target].keeps_breaks(breaks))
+    }))
+}
+
+fn replaces_distinct_row_labels(original: &[&TableRow<'_>], rewritten: &[&TableRow<'_>]) -> bool {
+    fn counts<'a>(rows: &[&'a TableRow<'a>]) -> BTreeMap<&'a str, usize> {
+        let mut counts = BTreeMap::new();
+        for (label, _) in row_labels(rows) {
+            *counts.entry(label).or_default() += 1;
+        }
+        counts
+    }
+    let before = counts(original);
+    let after = counts(rewritten);
+    let mut missing = false;
+    let mut duplicated = false;
+    let mut affects_breaks = false;
+    for (label, index) in row_labels(original).filter(|(label, _)| before.get(label) == Some(&1)) {
+        let count = after.get(label).copied().unwrap_or_default();
+        missing |= count == 0;
+        duplicated |= count > 1;
+        affects_breaks |= count != 1 && !original[index].cell_breaks.is_empty();
+    }
+    missing && duplicated && affects_breaks
+}
+
 fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -> bool {
     if !table_has_breaks(original) {
         return true;
@@ -705,9 +769,14 @@ fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -
     {
         return false;
     }
+    // Explicit, unique numbers identify rows even when a status is the first cell.
+    if let Some(keeps_breaks) = keeps_receipt_row_breaks(original, rewritten) {
+        return keeps_breaks;
+    }
     let original: Vec<_> = original[1..].iter().collect();
     let rewritten: Vec<_> = rewritten[1..].iter().collect();
-    keeps_row_group_breaks(&original, &rewritten, true)
+    !replaces_distinct_row_labels(&original, &rewritten)
+        && keeps_row_group_breaks(&original, &rewritten, true)
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
