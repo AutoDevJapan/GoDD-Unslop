@@ -1,5 +1,18 @@
 use godd_unslop::rewrite::{finish, prepare};
+use pulldown_cmark::{Options, Parser, html};
 use serde_json::json;
+
+const EVALUATION: &str = include_str!("../docs/evaluation.md");
+
+fn render_markdown(markdown: &str) -> String {
+    let mut rendered = String::new();
+    html::push_html(
+        &mut rendered,
+        Parser::new_ext(markdown, Options::ENABLE_TABLES),
+    );
+    rendered
+}
+
 #[test]
 fn reply_rewrite_checks_what_the_question_asks() {
     let question = "明日の東京都の天気を教えて";
@@ -511,8 +524,7 @@ fn prompt_reuses_the_skills_visible_line_and_paragraph_breaks() {
     assert!(prompt.contains("事実や条件を落とさずに要約"));
     let skill = godd_unslop::skill::CONTENT.replace("\r\n", "\n");
     assert!(skill.contains(&guidance));
-    let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(&guidance));
+    let html = render_markdown(&guidance);
     // The condition and its outcome share a sentence. The note has a visible break,
     // and changing notification settings starts a new paragraph.
     let example = concat!(
@@ -521,6 +533,64 @@ fn prompt_reuses_the_skills_visible_line_and_paragraph_breaks() {
         "<p>通知を止めるには、設定画面で「通知」をオフにしてください。</p>",
     );
     assert!(html.contains(example));
+
+    let missing: Vec<_> = [
+        "指摘を書いたあとに空行を入れ、依頼や補足は次の段落に置く",
+        "現状と影響を書くときは、同じ段落の中で行を分ける",
+        "結論と具体例を空行で分ける",
+        "同じセルに結果と補足を書くときは、間に `<br>` を入れる",
+    ]
+    .into_iter()
+    .filter(|rule| !guidance.contains(rule))
+    .collect();
+    assert!(
+        missing.is_empty(),
+        "missing from the Skill's layout section: {missing:?}"
+    );
+}
+
+#[test]
+fn evaluation_renders_a_short_reviews_finding_and_request() {
+    let html = render_markdown(EVALUATION);
+    assert!(
+        html.contains(concat!(
+            "<p>現在は、保存に失敗しても完了と表示されます。<br />\n",
+            "そのまま閉じると、入力した内容が失われることがあります。</p>\n",
+            "<p>保存に失敗した場合は、再試行できる表示に変えてもらえますか？</p>",
+        )),
+        "the review needs a visible break within the finding and a new paragraph for the request"
+    );
+    assert!(html.contains(concat!(
+        "<p>現在は、保存に失敗しても完了と表示されます。",
+        "そのまま閉じると、入力した内容が失われることがあります。",
+        "保存に失敗した場合は、再試行できる表示に変えてもらえますか？</p>",
+    )));
+}
+
+#[test]
+fn evaluation_renders_the_screen_share_conclusion_and_example_as_paragraphs() {
+    let html = render_markdown(EVALUATION);
+    assert!(
+        html.contains(concat!(
+            "<p>予約を受け付けると、受付番号が表示されます。</p>\n",
+            "<p>たとえば予約内容を変更するときは、この番号で対象を確認できます。</p>",
+        )),
+        "the screen-share explanation needs separate paragraphs"
+    );
+    assert!(html.contains(concat!(
+        "<p>予約を受け付けると、受付番号が表示されます。",
+        "たとえば予約内容を変更するときは、この番号で対象を確認できます。</p>",
+    )));
+}
+
+#[test]
+fn evaluation_renders_result_and_note_on_separate_lines_in_one_table_cell() {
+    let html = render_markdown(EVALUATION);
+    assert!(
+        html.contains("<td>受付済みと表示します。<br>確認メールも送信します。</td>"),
+        "the result and note need a visible break within the same table cell"
+    );
+    assert!(html.contains("<td>受付済みと表示します。確認メールも送信します。</td>"));
 }
 #[test]
 fn layout_warnings_distinguish_line_break_and_blank_line_distance() {
