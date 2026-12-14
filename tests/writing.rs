@@ -373,6 +373,68 @@ fn leading_action_recognizes_a_direct_question_before_an_independent_sentence() 
 }
 
 #[test]
+fn leading_action_distinguishes_attribution_from_independent_sentences() {
+    let question = "夕方までに申込書を確認してもらえますか";
+    for (punctuation, following, expected) in [
+        ('？', "と担当者からメールが届きました。", 0),
+        ('？', "と担当者から問い合わせがありました。", 0),
+        ('？', "という問い合わせが届きました。", 0),
+        ('？', "と担当者が聞きました。", 0),
+        ('。', "と担当者からメールが届きました。", 0),
+        ('?', " と担当者からメールが届きました。", 0),
+        ('？', "！と担当者からメールが届きました。", 0),
+        ('？', "担当者からメールが届きました。", 1),
+        ('。', "担当者から問い合わせがありました。", 1),
+        ('？', "とはいえ担当者からメールが届きました。", 1),
+        ('？', "\n\nと担当者からメールが届きました。", 1),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{punctuation}{following}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
+fn leading_action_uses_only_unprotected_sentence_punctuation() {
+    let question = "夕方までに申込書を確認してもらえますか？";
+    let report = "と担当者からメールが届きました。";
+    for (request, expected) in [
+        (format!("<q>{question}</q>{report}"), 0),
+        (format!("<code>{question}</code>という表記でした。"), 0),
+        (format!("「{question}」{report}"), 0),
+        (
+            format!("夕方までに<code>申込書？</code>の表示を確認してもらえますか？{report}"),
+            0,
+        ),
+        (
+            "夕方までに<code>申込書？</code>の表示を確認してもらえますか？担当者からメールが届きました。"
+                .into(),
+            1,
+        ),
+        (format!("{question}<code>{report}</code>"), 1),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+fn assert_leading_action_count(text: &str, expected: usize) {
+    let result = analyze(text).unwrap();
+    let hits: Vec<_> = result
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "reader.result_location")
+        .collect();
+    assert_eq!(hits.len(), expected, "{text:?}");
+    if let Some(hit) = hits.first() {
+        assert_eq!(
+            &text[hit.start.byte..hit.end.byte],
+            ADDITIONAL_NOTICE,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn leading_action_stays_in_the_opening_paragraph() {
     for text in [
         format!("{ADDITIONAL_NOTICE}\n\n{WORK_HOURS_REQUEST}"),

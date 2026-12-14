@@ -690,16 +690,25 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
         }
     }
 
-    let (sentence, rest) = following
-        .split_once(['。', '！', '？', '!', '?'])
-        .unwrap_or((&following, ""));
+    // Inspect the first sentence of the unprotected paragraph text. Quoted
+    // speech can carry its own punctuation before the attribution.
+    let sentence = match following.split_once(['。', '！', '？', '!', '?']) {
+        Some((_, rest))
+            if continues_reported_utterance(rest.trim_start_matches(['！', '？', '!', '?'])) =>
+        {
+            return None;
+        }
+        Some((sentence, _)) => sentence,
+        None => &following,
+    }
+    .trim_end();
     let request = ["ください", "下さい", "いただけますか", "てもらえますか"]
         .iter()
-        .any(|ending| sentence.trim_end().ends_with(ending));
-    (request && !has_speech_attribution(rest)).then_some(start..end)
+        .any(|ending| sentence.ends_with(ending));
+    request.then_some(start..end)
 }
 
-fn has_speech_attribution(rest: &str) -> bool {
+fn continues_reported_utterance(rest: &str) -> bool {
     let Some(attribution) = rest.trim_start().strip_prefix('と') else {
         return false;
     };
@@ -729,18 +738,19 @@ fn has_speech_attribution(rest: &str) -> bool {
     static REPORT: OnceLock<regex::Regex> = OnceLock::new();
     REPORT
         .get_or_init(|| {
-            regex::Regex::new(
+            // A speaker takes a speech verb. A quoted or source-marked
+            // message takes the same receipt forms across message types.
+            let participant = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:さん)?|みんな)";
+            let message = r"(?:メール|連絡|案内|報告|問い合わせ)";
+            let receipt = r"(?:ありました|あった|届きました|届いた|来ました|来た)";
+            regex::Regex::new(&format!(
                 r"(?x)\A(?:
-                    いう(?:連絡|案内|報告|問い合わせ)が(?:ありました|あった)
-                    | (?:[おご]?[\p{Han}\p{Katakana}ー]+(?:さん)?|みんな)
-                        (?:
-                            [がは][\s、]*
-                                (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
-                                | 言(?:いました|った) | [書聞](?:きました|いた))
-                            | から[\s、]*メールが(?:ありました|あった)
-                        )
+                    {participant}[がは][\s、]*
+                        (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
+                        | 言(?:いました|った) | [書聞](?:きました|いた))
+                    | (?:いう|の|{participant}から[\s、]*){message}が{receipt}
                 )",
-            )
+            ))
             .expect("constant reported speech pattern")
         })
         .is_match(attribution)
