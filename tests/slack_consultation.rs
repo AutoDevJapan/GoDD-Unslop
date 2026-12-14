@@ -234,6 +234,46 @@ fn comparison_checks_resolve_this_plan_after_a_switch() {
 }
 
 #[test]
+fn comparison_checks_keep_the_plan_when_a_switch_is_declined() {
+    for closing in [
+        "B案のまま進めます。A案への切替は見送ります。この案で進めてよいですか？",
+        "共有フォルダーからメール添付に切り替える案は見送ります。この案で進めてよいですか？",
+    ] {
+        let decision = EXAMPLE_DECISION.replace("B案で進めてもいいですか？", closing);
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &decision),
+            Ok(()),
+            "{closing}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_resolve_switches_named_by_their_methods() {
+    for (closing, expected) in [
+        (
+            "共有フォルダーからメール添付に切り替え、この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "共有フォルダーからメール添付に切り替えます。ダッシュボードへの切替は見送ります。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "メール添付から共有フォルダーに切り替え、この案で進めてよいですか？",
+            Ok(()),
+        ),
+    ] {
+        let decision = EXAMPLE_DECISION.replace("B案で進めてもいいですか？", closing);
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &decision),
+            expected,
+            "{closing}"
+        );
+    }
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -370,12 +410,19 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         .captures(closing)
         .and_then(|captures| captures.name("plan"))
         .ok_or(approval_error)?;
-    // In this fixture, この案 refers to the most recently named option.
+    // The recommendation check identifies B as the proposed plan. An affirmative
+    // switch can change what この案 refers to.
     if plan.as_str() == "この案" {
-        let (_, after_b) = closing[..plan.start()]
-            .rsplit_once("B案")
-            .ok_or(approval_error)?;
-        if after_b.contains("A案") || after_b.contains("C案") {
+        let adopted_switch = Regex::new(concat!(
+            r"(?:(?<shared>B案|共有フォルダー?)|A案|メール添付|C案|ダッシュボード)",
+            r"に切り替え(?:ます。|、\s*\z)",
+        ))
+        .unwrap();
+        if adopted_switch
+            .captures_iter(&closing[..plan.start()])
+            .last()
+            .is_some_and(|choice| choice.name("shared").is_none())
+        {
             return Err(approval_error);
         }
     }
