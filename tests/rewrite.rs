@@ -769,6 +769,78 @@ fn ordinary_rewrite_can_paraphrase_both_rows_with_the_same_label() {
     );
 }
 
+const RECEIPT_CHANNEL_TABLE: &str = concat!(
+    "| 手続き | 経路 | 結果 |\n",
+    "| --- | --- | --- |\n",
+    "| 受付 | オンライン | 受付番号を表示します。<br>確認メールを送ります。 |\n",
+    "| 受付 | 窓口 | 受付票を印刷します。案内を渡します。 |",
+);
+const RECEIPT_CHANNEL_REORDERED: &str = concat!(
+    "| 手続き | 経路 | 結果 |\n",
+    "| --- | --- | --- |\n",
+    "| 受付 | 窓口 | 受付票を印刷し、窓口で案内を渡します。 |\n",
+    "| 受付 | オンライン | 画面に受付番号が出ます。<br>確認メールも届きます。 |",
+);
+
+#[test]
+fn ordinary_rewrite_keeps_a_reordered_break_with_the_original_channel() {
+    let result = finish(
+        &json!({"text": RECEIPT_CHANNEL_TABLE}),
+        RECEIPT_CHANNEL_REORDERED,
+    )
+    .unwrap();
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(html.contains(
+        "<td>オンライン</td><td>画面に受付番号が出ます。<br>確認メールも届きます。</td>"
+    ));
+}
+
+#[test]
+fn ordinary_rewrite_rejects_a_break_moved_to_another_channel() {
+    let moved = RECEIPT_CHANNEL_REORDERED
+        .replace("出ます。<br>確認", "出ます。確認")
+        .replace("印刷し、窓口で", "印刷します。<br>窓口で");
+    assert!(
+        render_markdown(&moved)
+            .contains("<td>窓口</td><td>受付票を印刷します。<br>窓口で案内を渡します。</td>")
+    );
+    assert!(finish(&json!({"text": RECEIPT_CHANNEL_TABLE}), &moved).is_err());
+}
+
+#[test]
+fn ordinary_rewrite_rejects_a_positional_guess_when_other_rows_reorder() {
+    let original = format!(
+        "{RECEIPT_CHANNEL_TABLE}\n| 照会 | 電話 | 予約を確認します。 |\n| 取消 | メール | 受付を取り消します。 |"
+    );
+    let revised = concat!(
+        "| 手続き | 経路 | 結果 |\n",
+        "| --- | --- | --- |\n",
+        "| 受付 | 対面 | 紙で控えを渡します。<br>手順も案内します。 |\n",
+        "| 受付 | Web | 番号が画面に出て、通知も届きます。 |\n",
+        "| 取消 | メール | 受付を取り消します。 |\n",
+        "| 照会 | 電話 | 予約を確認します。 |",
+    );
+    assert!(finish(&json!({"text": original}), revised).is_err());
+}
+
+#[test]
+fn ordinary_rewrite_rejects_conflicting_identifiers_in_retained_columns() {
+    let original = RECEIPT_CHANNEL_TABLE
+        .replace("| 経路 | 結果 |", "| 経路 | 窓口番号 | 結果 |")
+        .replace("| --- | --- | --- |", "| --- | --- | --- | --- |")
+        .replace("| オンライン |", "| オンライン | A |")
+        .replace("| 窓口 |", "| 窓口 | B |");
+    let revised = original
+        .replace("| オンライン | A |", "| オンライン | B |")
+        .replace("| 窓口 | B |", "| 窓口 | A |")
+        .replace("受付番号を表示します。", "受付番号が画面に出ます。")
+        .replace(
+            "受付票を印刷します。案内を渡します。",
+            "受付票と案内を窓口で渡します。",
+        );
+    assert!(finish(&json!({"text": original}), &revised).is_err());
+}
+
 #[test]
 fn rewrite_can_change_spacing_around_table_pipes() {
     let with_literals = RESERVATION_TABLE.replace(
@@ -865,6 +937,75 @@ fn identical_heading_occurrences_cannot_exchange_table_breaks() {
     assert!(finish(&question, &original).is_ok());
     assert!(finish(&question, &moved).is_err());
     assert!(finish(&question, &format!("## 受付結果\n\n{RESERVATION_TABLE}")).is_err());
+}
+
+#[test]
+fn reply_rewrite_can_omit_an_unrelated_section_with_the_same_heading() {
+    let receipt = concat!(
+        "## 補足\n\n",
+        "| 手続き | 結果 |\n",
+        "| --- | --- |\n",
+        "| 受付 | 受付番号を表示します。<br>メールで受付をお知らせします。 |",
+    );
+    let hours = "## 補足\n\n| 場所 | 営業時間 |\n| --- | --- |\n| 南口 | 10時から |";
+    for original in [
+        format!("{receipt}\n\n{hours}"),
+        format!("{hours}\n\n{receipt}"),
+    ] {
+        let request = json!({
+            "text": original,
+            "question": "受付後にどんな通知が届きますか？",
+        });
+        let revised = receipt.replace(
+            "メールで受付をお知らせします。",
+            "受付を知らせるメールが届きます。",
+        );
+        let result = finish(&request, &revised).unwrap();
+        let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+        assert!(
+            html.contains("<td>受付番号を表示します。<br>受付を知らせるメールが届きます。</td>")
+        );
+        assert!(!html.contains("営業時間"));
+        let moved = hours.replace("南口 |", "南口<br> |");
+        assert!(finish(&request, &moved).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_uses_table_cells_to_distinguish_sections_with_the_same_schema() {
+    let receipt = format!("## 補足\n\n{RECEIPT_CHANNEL_TABLE}");
+    let hours = concat!(
+        "## 補足\n\n",
+        "| 手続き | 経路 | 結果 |\n",
+        "| --- | --- | --- |\n",
+        "| 確認 | 南口 | 窓口は10時から開きます。 |",
+    );
+    let original = format!("{hours}\n\n{receipt}");
+    let revised = receipt.replace("確認メールを送ります。", "確認のメールを届けます。");
+    let request = json!({
+        "text": original,
+        "question": "受付後にどんな通知が届きますか？",
+    });
+    assert_eq!(
+        finish(&request, &revised).unwrap()["rewritten_text"],
+        revised
+    );
+}
+
+#[test]
+fn reply_rewrite_matches_nested_table_context_when_parent_headings_repeat() {
+    let without_break = RECEIPT_CHANNEL_TABLE.replace("<br>", "");
+    let counter = format!("## 補足\n\n### 店頭受付\n\n{without_break}");
+    let web = format!("## 補足\n\n### Web受付\n\n{RECEIPT_CHANNEL_TABLE}");
+    let original = format!("{counter}\n\n{web}");
+    let request = json!({
+        "text": original,
+        "question": "Web受付のあとにどんな通知が届きますか？",
+    });
+    let wrong_section = counter.replace(&without_break, RECEIPT_CHANNEL_TABLE);
+
+    assert_eq!(finish(&request, &web).unwrap()["rewritten_text"], web);
+    assert!(finish(&request, &wrong_section).is_err());
 }
 
 #[test]
