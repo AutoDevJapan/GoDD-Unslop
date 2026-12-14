@@ -73,6 +73,89 @@ fn experience_rules_give_review_candidates() {
     }
 }
 
+const ADDITIONAL_NOTICE: &str = "先ほどの案内に、もう一つ対応がありました。";
+const WORK_HOURS_REQUEST: &str = "作業時間内にサンプルの動作を確認してください。";
+
+#[test]
+fn leading_action_flags_the_opening_and_keeps_conditions_with_the_request() {
+    for (prefix, opening, separator, request) in [
+        ("", ADDITIONAL_NOTICE, "", WORK_HOURS_REQUEST),
+        ("", ADDITIONAL_NOTICE, "\n", WORK_HOURS_REQUEST),
+        ("", "もう一つ対応がありました。", "", WORK_HOURS_REQUEST),
+        (
+            "\u{feff}# 作業案内\r\n\r\n",
+            ADDITIONAL_NOTICE,
+            "\\\r\n",
+            WORK_HOURS_REQUEST,
+        ),
+        (
+            "",
+            "前回のご案内には追加の対応がありました。",
+            " ",
+            "金曜日までに入力内容を見直してください。",
+        ),
+    ] {
+        let text = format!("{prefix}{opening}{separator}{request}");
+        let analysis = analyze(&text).unwrap();
+        let mut hits = analysis
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location");
+        let hit = hits
+            .next()
+            .unwrap_or_else(|| panic!("missing opening finding: {text:?}"));
+        assert!(hits.next().is_none(), "{text:?}");
+        assert_eq!(hit.start.byte, prefix.len(), "{text:?}");
+        assert_eq!(hit.start.character, prefix.chars().count(), "{text:?}");
+        assert_eq!(hit.start.line, prefix.lines().count() + 1, "{text:?}");
+        assert_eq!(hit.start.column, 1, "{text:?}");
+        assert_eq!(&text[hit.start.byte..hit.end.byte], opening);
+        assert!(hit.review_action.contains("条件") && hit.review_action.contains("先に"));
+    }
+}
+
+#[test]
+fn leading_action_leaves_clear_requests_and_factual_reports_alone() {
+    for text in [
+        WORK_HOURS_REQUEST.to_owned(),
+        "昨日の問い合わせには追加の対応がありました。担当者が返金を承認しました。".into(),
+        format!("{ADDITIONAL_NOTICE}担当者が確認を終えました。"),
+        format!("{ADDITIONAL_NOTICE}担当者は確認してくださいと伝えました。"),
+        format!("資料の配布を開始しました。{ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}"),
+        format!("{ADDITIONAL_NOTICE}準備は完了しました。{WORK_HOURS_REQUEST}"),
+        format!("{ADDITIONAL_NOTICE}準備は完了しました?{WORK_HOURS_REQUEST}"),
+    ] {
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_does_not_use_protected_markdown() {
+    for text in [
+        format!("> {ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}"),
+        format!("~~~text\n{ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}\n~~~"),
+        format!("{ADDITIONAL_NOTICE}「{WORK_HOURS_REQUEST}」と伝えました。"),
+        format!("{ADDITIONAL_NOTICE}[{WORK_HOURS_REQUEST}](https://example.test)"),
+        format!("{ADDITIONAL_NOTICE}\n\n> これは引用です。\n\n{WORK_HOURS_REQUEST}"),
+    ] {
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
 #[test]
 fn parser_feature_counts_have_explicit_units() {
     let result = analyze("猫がいます。\n犬もいます。").unwrap();

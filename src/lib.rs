@@ -599,6 +599,37 @@ fn editable_ranges(ranges: Vec<Range<usize>>, protected: &mut [Range<usize>]) ->
     editable
 }
 
+fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Option<Range<usize>> {
+    let (first, rest) = prose.split_first()?;
+    static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
+    let notice = NOTICE.get_or_init(|| {
+        regex::Regex::new(
+            r"^(?:(?:先ほど|先程|前回)の(?:ご)?案内には?、?)?(?:もう(?:一|1|ひと)つ|追加の)対応がありました。",
+        )
+        .expect("constant additional notice pattern")
+    });
+    let lead = text[first.clone()].trim_start();
+    let opening = notice.find(lead)?;
+    let start = first.end - lead.len();
+    let end = start + opening.end();
+
+    let mut following = text[end..first.end].trim_start();
+    if following.is_empty() {
+        let next = rest.first()?;
+        // Adjacent text events may be split by a Markdown line break.
+        let gap = text.get(first.end..next.start)?;
+        if !gap.trim().is_empty() && !matches!(gap.trim_matches([' ', '\t']), "\\\n" | "\\\r\n") {
+            return None;
+        }
+        following = text[next.clone()].trim_start();
+    }
+    let request = following
+        .split_inclusive(['。', '！', '？', '!', '?'])
+        .next()?;
+    let request = request.strip_suffix(['。', '！', '!'])?.trim_end();
+    (request.ends_with("してください") || request.ends_with("して下さい")).then_some(start..end)
+}
+
 pub fn analyze(text: &str) -> Result<Analysis, Error> {
     check(text)?;
     let (prose, headings, lists, strong_spans) = prose_ranges(text);
@@ -710,6 +741,13 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
             "reader.result_location",
             "背景から始まっています。結果や依頼を知りたい読み手が、そこまでたどり着けるか確認してください。",
             "読み手が知りたい結果や必要な操作を先に置けるか確認し、理解に欠かせない前提は保ってください。",
+        );
+    } else if let Some(opening) = additional_notice_before_request(text, &prose) {
+        add(
+            opening,
+            "reader.result_location",
+            "読み手への依頼は、追加の対応を知らせる文のあとにあります。",
+            "次の文の依頼を、条件も含めて先に伝えられるか確認してください。",
         );
     }
     findings.sort_by_key(|f| (f.start.byte, f.end.byte));
