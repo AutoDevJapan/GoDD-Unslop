@@ -776,8 +776,17 @@ fn continues_reported_utterance(rest: &str) -> bool {
 
 fn asserted_receipt_boundary(tail: &str) -> bool {
     let tail = tail.trim_start();
-    if tail.is_empty() || tail.starts_with(['。', '！', '!', '、', '，', ',', 'が']) {
+    if tail.is_empty() || tail.starts_with(['。', '！', '!', 'が']) {
         return true;
+    }
+    if let Some(clause) = tail.strip_prefix(['、', '，', ',']) {
+        // A comma can separate a follow-up or precede its quotative frame.
+        return !clause.trim_start().strip_prefix('と').is_some_and(|frame| {
+            let frame = frame.trim_start();
+            ["いう", "の", "思", "考", "認識"]
+                .iter()
+                .any(|prefix| frame.starts_with(prefix))
+        });
     }
     if let Some(clause) = tail.strip_prefix("ので") {
         // The explanatory copula can share the start of causal ので.
@@ -785,7 +794,7 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
         let copula = NONASSERTIVE_COPULA.get_or_init(|| {
             regex::Regex::new(
                 r"(?x)\A(?:
-                    (?:は\s*)?(?:ない|なく|なかった|ありません)
+                    (?:は\s*)?(?:な(?:い|く|かった|ければ|きゃ)|ありません)
                     | す(?:か|[？?]) | しょう
                     | あれば | あっても | (?:ある|あった|した)(?:ら|なら|場合)
                 )",

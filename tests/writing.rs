@@ -482,6 +482,31 @@ fn leading_action_distinguishes_asserted_receipt_connectors_from_conditions() {
 }
 
 #[test]
+fn leading_action_keeps_requests_before_unconfirmed_receipts() {
+    let question = "夕方までに申込書を確認してもらえますか？";
+    for (report, expected) in [
+        (
+            "という問い合わせがあったのでなければ、こちらから連絡します。",
+            1,
+        ),
+        (
+            "という問い合わせがあったのではなければ、こちらから連絡します。",
+            1,
+        ),
+        ("という問い合わせがあった、という認識で合っていますか？", 1),
+        ("という問い合わせがあった， という認識で合っていますか？", 1),
+        ("という問い合わせがあった、と思います。", 1),
+        ("という問い合わせがあったので、こちらから連絡します。", 0),
+        ("という問い合わせがあった、あとで転送します。", 0),
+        ("という問い合わせがあった、とりあえず転送します。", 0),
+        ("という問い合わせがあった、次はどなたに共有しますか？", 0),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{report}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";
