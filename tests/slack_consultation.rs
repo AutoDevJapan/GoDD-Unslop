@@ -327,6 +327,65 @@ fn comparison_checks_reject_an_unresolved_approval_reference() {
 }
 
 #[test]
+fn comparison_checks_keep_the_selection_across_a_note_about_access() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    let note_and_question = "共有フォルダーなら各自で確認できます。この案で進めてよいですか？";
+    for (selection, target, result) in [
+        (
+            "B案のまま進めます。",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案に切り替えました。",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案かB案かはまだ決めていません。",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+    ] {
+        let closing = format!("{selection}{note_and_question}");
+        assert_eq!(approval_target(&closing), target, "{closing}");
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            result,
+            "{closing}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_reject_conflicting_approval_across_a_note() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    for closing in [
+        "A案に切り替えます。B案で進めてよいですか？",
+        "A案に切り替えます。詳細は別途送ります。B案で進めてよいですか？",
+    ] {
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            Err("B案で進めてよいか"),
+            "{closing}"
+        );
+    }
+    assert_eq!(
+        approval_target("A案に切り替えます。詳細は別途送ります。この案で進めてよいですか？"),
+        Some(SharingMethod::EmailAttachment)
+    );
+    assert_eq!(
+        check_comparison(
+            EXAMPLE_OPTIONS,
+            &format!(
+                "{recommendation}\nB案のまま進めます。詳細は別途送ります。B案で進めてよいですか？"
+            )
+        ),
+        Ok(())
+    );
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -502,10 +561,13 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         r"(?<method>{METHOD_NAMES})(?<action>に切り替え|への切替|で進め|のまま進め|を採用し)"
     ))
     .unwrap();
+    let access_note = Regex::new(r"\A共有フォルダー?なら各自で確認できます\z").unwrap();
     // The preceding, checked recommendation starts this fixture at B.
     let mut selected = Some(SharingMethod::SharedFolder);
     for statement in closing[..target.start()].split('。').map(str::trim) {
-        if statement.is_empty() {
+        // The notes used by these fixtures preserve the current selection.
+        if matches!(statement, "" | "詳細は別途送ります") || access_note.is_match(statement)
+        {
             continue;
         }
         // Each intervening statement in this fixture can establish a choice,
