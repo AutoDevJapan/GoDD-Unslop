@@ -857,6 +857,68 @@ fn ordinary_rewrite_rejects_receipt_numbers_that_conflict_with_the_work_items() 
     }
 }
 
+#[test]
+fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
+    let original = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 確認中 | 見積もりを確認しています。<br>確認後にご連絡します。 |\n",
+        "| 完了 | 発注書を担当者に渡しました。 |",
+    );
+    let kept = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 完了 | 担当者に発注書をお渡ししました。 |\n",
+        "| 確認中 | 見積もりに目を通しています。<br>終わり次第お知らせします。 |",
+    );
+    let moved = kept
+        .replace("目を通しています。<br>", "目を通しています。")
+        .replace(
+            "担当者に発注書をお渡ししました。",
+            "担当者に<br>発注書をお渡ししました。",
+        );
+    let request = json!({"text": original});
+
+    assert!(render_markdown(kept).contains("<td>確認中</td><td>見積もりに目を通しています。<br>"));
+    assert!(render_markdown(&moved).contains("<td>完了</td><td>担当者に<br>"));
+    let retained = finish(&request, kept);
+    let displaced = finish(&request, &moved);
+    assert_eq!((retained.is_ok(), displaced.is_ok()), (true, false));
+    assert_eq!(retained.unwrap()["rewritten_text"], kept);
+}
+
+#[test]
+fn ordinary_rewrite_allows_shared_priority_when_the_items_remain_distinct() {
+    let original = concat!(
+        "| 状態 | 優先度 | 対象 | 補足 |\n",
+        "| --- | --- | --- | --- |\n",
+        "| 対応済み | 高い | 見積書 | 内容を確認しました。<br>控えを保存しました。 |\n",
+        "| 完了 | 高 | 発注書 | 担当者に渡しました。 |",
+    );
+    let kept = original.replace("| 高い |", "| 高 |");
+    let moved = kept
+        .replace("確認しました。<br>", "確認しました。")
+        .replace("担当者に渡しました。", "担当者に<br>渡しました。");
+    let request = json!({"text": original});
+
+    assert!(
+        render_markdown(&kept).contains("<td>高</td><td>見積書</td><td>内容を確認しました。<br>")
+    );
+    assert!(render_markdown(&moved).contains("<td>高</td><td>発注書</td><td>担当者に<br>"));
+    let retained = finish(&request, &kept);
+    let displaced = finish(&request, &moved);
+    assert_eq!((retained.is_ok(), displaced.is_ok()), (true, false));
+    assert_eq!(retained.unwrap()["rewritten_text"], kept);
+
+    let reprioritized = original
+        .replace("| 高い | 見積書 |", "| 高 | 見積書 |")
+        .replace("| 高 | 発注書 |", "| 高い | 発注書 |");
+    assert_eq!(
+        finish(&request, &reprioritized).unwrap()["rewritten_text"],
+        reprioritized
+    );
+}
+
 const STATUS_FIRST_TABLE: &str = concat!(
     "| 状態 | 受付番号 | 補足 |\n",
     "| --- | --- | --- |\n",

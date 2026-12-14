@@ -631,6 +631,56 @@ fn unmatched_row_cells<'a>(
         .collect()
 }
 
+fn mutable_row_heading(heading: &str) -> bool {
+    matches!(heading, "状態" | "優先度")
+}
+
+fn match_unchanged_mutable_columns(
+    header: &TableRow<'_>,
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    matches: &mut Correspondence,
+) -> bool {
+    let (remaining, candidates) = matches.remaining();
+    if remaining.is_empty() || remaining.len() != candidates.len() {
+        return true;
+    }
+    // A mutable field can distinguish leftover rows only when its entire
+    // column is unchanged and each value has one owner on both sides.
+    let used = matches.used.clone();
+    for (column, heading) in header.cells.iter().enumerate() {
+        if !mutable_row_heading(heading) {
+            continue;
+        }
+        let (Some(before), Some(after)) = (
+            unique_rows_by_cell(original, column),
+            unique_rows_by_cell(rewritten, column),
+        ) else {
+            continue;
+        };
+        if !before.keys().eq(after.keys()) {
+            continue;
+        }
+        let pairs: Option<Vec<_>> = remaining
+            .iter()
+            .map(|&source| {
+                let value = original[source].cells.get(column)?.as_ref();
+                let &target = after.get(value)?;
+                // Leave rows already identified by stronger evidence alone.
+                (!used[target]).then_some((source, target))
+            })
+            .collect();
+        if let Some(pairs) = pairs
+            && !pairs
+                .into_iter()
+                .all(|(source, target)| matches.pair(source, target))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn keeps_row_group_breaks(
     original: &[&TableRow<'_>],
     rewritten: &[&TableRow<'_>],
@@ -642,11 +692,10 @@ fn keeps_row_group_breaks(
     let mut matches = Correspondence::new(original.len(), rewritten.len());
     // Receipt numbers and unchanged row content are independent evidence.
     let receipt_column = ordinary_header.and_then(receipt_number_column);
-    let receipt_numbers = receipt_column.and_then(|column| {
-        rows_by_receipt_number(original, column).map(|numbers| (column, numbers))
-    });
+    let receipt_numbers = receipt_column
+        .and_then(|column| unique_rows_by_cell(original, column).map(|numbers| (column, numbers)));
     if let Some((column, numbers)) = &receipt_numbers {
-        let Some(candidates) = rows_by_receipt_number(rewritten, *column) else {
+        let Some(candidates) = unique_rows_by_cell(rewritten, *column) else {
             return false;
         };
         for (&number, &source) in numbers {
@@ -666,7 +715,7 @@ fn keeps_row_group_breaks(
                 header
                     .cells
                     .get(column)
-                    .is_some_and(|heading| heading != "状態")
+                    .is_some_and(|heading| !mutable_row_heading(heading))
             })
     };
     let label = ordinary_header.map_or(Some(0), |header| {
@@ -705,7 +754,10 @@ fn keeps_row_group_breaks(
     if !matches.match_unique(original_cells, rewritten_cells) {
         return false;
     }
-    if ordinary_header.is_some() {
+    if let Some(header) = ordinary_header {
+        if !match_unchanged_mutable_columns(header, original, rewritten, &mut matches) {
+            return false;
+        }
         matches.match_remaining_in_same_structure();
         if receipt_numbers.is_none()
             && reuses_retained_row_label(original, rewritten, label, &matches)
@@ -755,18 +807,18 @@ fn receipt_number_column(header: &TableRow<'_>) -> Option<usize> {
     columns.next().is_none().then_some(column)
 }
 
-fn rows_by_receipt_number<'a>(
+fn unique_rows_by_cell<'a>(
     rows: &[&'a TableRow<'a>],
     column: usize,
 ) -> Option<BTreeMap<&'a str, usize>> {
-    let mut identifiers = BTreeMap::new();
+    let mut indices = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let value = row.cells.get(column)?.as_ref();
-        if value.is_empty() || identifiers.insert(value, index).is_some() {
+        if value.is_empty() || indices.insert(value, index).is_some() {
             return None;
         }
     }
-    Some(identifiers)
+    Some(indices)
 }
 
 fn reuses_retained_row_label(
