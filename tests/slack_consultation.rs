@@ -318,18 +318,22 @@ fn comparison_checks_accept_an_explicit_switch_to_the_shared_folder() {
 #[test]
 fn comparison_checks_reject_an_unresolved_approval_reference() {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
-    let closing = "A案かB案かはまだ決めていません。この案で進めてよいですか？";
-    assert_eq!(approval_target(closing), None);
-    assert_eq!(
-        check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
-        Err("B案で進めてよいか")
-    );
+    for closing in [
+        "A案かB案かはまだ決めていません。この案で進めてよいですか？",
+        "まだ決めていません。補足は明日送ります。この案で進めてよいですか？",
+    ] {
+        assert_eq!(approval_target(closing), None, "{closing}");
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            Err("B案で進めてよいか"),
+            "{closing}"
+        );
+    }
 }
 
 #[test]
 fn comparison_checks_keep_the_selection_across_a_note_about_access() {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
-    let note_and_question = "共有フォルダーなら各自で確認できます。この案で進めてよいですか？";
     for (selection, target, result) in [
         (
             "B案のまま進めます。",
@@ -347,13 +351,18 @@ fn comparison_checks_keep_the_selection_across_a_note_about_access() {
             Err("B案で進めてよいか"),
         ),
     ] {
-        let closing = format!("{selection}{note_and_question}");
-        assert_eq!(approval_target(&closing), target, "{closing}");
-        assert_eq!(
-            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
-            result,
-            "{closing}"
-        );
+        for note in [
+            "共有フォルダーなら各自で確認できます。",
+            "共有フォルダーなら、各自で確認できます。",
+        ] {
+            let closing = format!("{selection}{note}この案で進めてよいですか？");
+            assert_eq!(approval_target(&closing), target, "{closing}");
+            assert_eq!(
+                check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+                result,
+                "{closing}"
+            );
+        }
     }
 }
 
@@ -363,6 +372,8 @@ fn comparison_checks_reject_conflicting_approval_across_a_note() {
     for closing in [
         "A案に切り替えます。B案で進めてよいですか？",
         "A案に切り替えます。詳細は別途送ります。B案で進めてよいですか？",
+        "A案に切り替えます。補足は明日送ります。B案で進めてよいですか？",
+        "A案に切り替えます。詳細はまだ決めていません。B案で進めてよいですか？",
     ] {
         assert_eq!(
             check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
@@ -561,22 +572,26 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         r"(?<method>{METHOD_NAMES})(?<action>に切り替え|への切替|で進め|のまま進め|を採用し)"
     ))
     .unwrap();
-    let access_note = Regex::new(r"\A共有フォルダー?なら各自で確認できます\z").unwrap();
+    let undecided = Regex::new(&format!(
+        r"\A(?:(?:{METHOD_NAMES})か(?:{METHOD_NAMES})かは[、\s]*)?まだ決めていません\z"
+    ))
+    .unwrap();
     // The preceding, checked recommendation starts this fixture at B.
     let mut selected = Some(SharingMethod::SharedFolder);
     for statement in closing[..target.start()].split('。').map(str::trim) {
-        // The notes used by these fixtures preserve the current selection.
-        if matches!(statement, "" | "詳細は別途送ります") || access_note.is_match(statement)
-        {
-            continue;
-        }
-        // Each intervening statement in this fixture can establish a choice,
-        // decline a change, or leave a later reference unresolved.
-        let mut actions = selection.captures_iter(statement);
-        let (Some(action), None) = (actions.next(), actions.next()) else {
+        if undecided.is_match(statement) {
             selected = None;
             continue;
+        }
+        // A note without a selection action leaves the current choice in place.
+        let mut actions = selection.captures_iter(statement);
+        let Some(action) = actions.next() else {
+            continue;
         };
+        if actions.next().is_some() {
+            selected = None;
+            continue;
+        }
         let ending = &statement[action.get(0).unwrap().end()..];
         match (&action["action"], ending) {
             ("への切替", "は見送ります") | ("に切り替え", "る案は見送ります") =>
