@@ -888,6 +888,46 @@ fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
 }
 
 #[test]
+fn ordinary_rewrite_matches_remaining_rows_by_status_after_matching_description() {
+    let original = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 確認中 | 見積書を確認しています。<br>確認後にご連絡します。 |\n",
+        "| 完了 | 発注書を担当者に渡しました。 |\n",
+        "| 保留中 | 請求書の控えを保管しています。 |",
+    );
+    let request = json!({"text": original});
+
+    for status in ["保留", "確認中"] {
+        let kept = format!(
+            concat!(
+                "| 状態 | 説明 |\n",
+                "| --- | --- |\n",
+                "| 完了 | 担当者に発注書をお渡ししました。 |\n",
+                "| 確認中 | 見積書に目を通しています。<br>終わり次第お知らせします。 |\n",
+                "| {} | 請求書の控えを保管しています。 |",
+            ),
+            status,
+        );
+        let moved = kept
+            .replace("目を通しています。<br>", "目を通しています。")
+            .replace("担当者に発注書を", "担当者に<br>発注書を");
+        assert!(
+            render_markdown(&kept).contains("<td>確認中</td><td>見積書に目を通しています。<br>")
+        );
+        assert!(render_markdown(&moved).contains("<td>完了</td><td>担当者に<br>"));
+        let retained = finish(&request, &kept);
+        let displaced = finish(&request, &moved);
+        assert_eq!(
+            (retained.is_ok(), displaced.is_ok()),
+            (true, false),
+            "third row status: {status}"
+        );
+        assert_eq!(retained.unwrap()["rewritten_text"], kept);
+    }
+}
+
+#[test]
 fn ordinary_rewrite_does_not_follow_a_reused_status_when_status_values_change() {
     let original = concat!(
         "| 状態 | 説明 |\n",

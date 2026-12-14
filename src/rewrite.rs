@@ -647,27 +647,43 @@ fn match_unchanged_mutable_columns(
     rewritten: &[&TableRow<'_>],
     matches: &mut Correspondence,
 ) -> bool {
-    if original.len() != rewritten.len() || matches.targets.iter().all(Option::is_some) {
+    let remaining = matches
+        .targets
+        .iter()
+        .filter(|target| target.is_none())
+        .count();
+    if original.len() != rewritten.len() || remaining == 0 {
         return true;
     }
-    // Count each value over the whole column, including rows already matched.
     // Collect proposals before pairing so conflicts across columns stay visible.
     let mut pairs = Vec::new();
     for (column, heading) in header.cells.iter().enumerate() {
-        if mutable_row_heading(heading) {
-            let unique: Vec<_> = Correspondence::unique_pairs(
-                row_labels(original, Some(column)),
-                row_labels(rewritten, Some(column)),
-            )
-            .collect();
-            // A status can be reused by another row as work progresses. Use
-            // it to infer a reorder only if every status still has one match.
-            if heading == "状態" && unique.len() != original.len() {
-                continue;
+        let original_labels = row_labels(original, Some(column));
+        let rewritten_labels = row_labels(rewritten, Some(column));
+        match heading.as_ref() {
+            "状態" => {
+                // A status can be reused as work progresses. Require a unique
+                // status match for every row left after matching stronger cues.
+                let by_status: Vec<_> = Correspondence::unique_pairs(
+                    original_labels.filter(|&(_, index)| matches.targets[index].is_none()),
+                    rewritten_labels.filter(|&(_, index)| !matches.used[index]),
+                )
+                .collect();
+                if by_status.len() == remaining {
+                    pairs.extend(by_status);
+                }
             }
-            pairs.extend(unique.into_iter().filter(|&(source, target)| {
-                matches.targets[source].is_none() && !matches.used[target]
-            }));
+            "優先度" => {
+                // Check uniqueness across the column before proposing any pair.
+                pairs.extend(
+                    Correspondence::unique_pairs(original_labels, rewritten_labels).filter(
+                        |&(source, target)| {
+                            matches.targets[source].is_none() && !matches.used[target]
+                        },
+                    ),
+                );
+            }
+            _ => {}
         }
     }
     pairs
