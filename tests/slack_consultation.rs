@@ -274,6 +274,59 @@ fn comparison_checks_resolve_switches_named_by_their_methods() {
 }
 
 #[test]
+fn comparison_checks_reject_switching_to_a_different_plan_before_approval() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    let closings = [
+        "A案に切り替えて進めます。この案で進めてよいですか？",
+        "A案に切り替えました。この案で進めてよいですか？",
+        "ダッシュボードに切り替えて進めます。この案で進めてよいですか？",
+    ];
+    assert_eq!(
+        closings.map(approval_target),
+        [
+            Some(SharingMethod::EmailAttachment),
+            Some(SharingMethod::EmailAttachment),
+            Some(SharingMethod::Dashboard),
+        ],
+        "{closings:?}"
+    );
+    let results = closings
+        .map(|closing| check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")));
+    assert_eq!(results, [Err("B案で進めてよいか"); 3], "{closings:?}");
+}
+
+#[test]
+fn comparison_checks_accept_an_explicit_switch_to_the_shared_folder() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    for closing in [
+        "共有フォルダーに切り替えて進めます。この案で進めてよいですか？",
+        "B案に切り替えました。この案で進めてよいですか？",
+    ] {
+        assert_eq!(
+            approval_target(closing),
+            Some(SharingMethod::SharedFolder),
+            "{closing}"
+        );
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+            Ok(()),
+            "{closing}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_reject_an_unresolved_approval_reference() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    let closing = "A案かB案かはまだ決めていません。この案で進めてよいですか？";
+    assert_eq!(approval_target(closing), None);
+    assert_eq!(
+        check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+        Err("B案で進めてよいか")
+    );
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -387,46 +440,99 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let proposal_first = format!(
         r"{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
-    if !matches(decision, &reason_first) && !matches(decision, &proposal_first) {
-        return Err("B案を選びたい理由");
-    }
-    let approval_error = "B案で進めてよいか";
-    let decision = decision.trim();
-    let closing = decision.trim_end_matches(['。', '？', '?']).trim_end();
-    if !(decision.ends_with(['？', '?']) || closing.ends_with('か')) {
-        return Err(approval_error);
-    }
-    let approval = concat!(
-        r"(?<plan>B案|この案|共有フォルダー?)",
-        r"(?:(?:で|で進め(?:て(?:も)?|ようと思いますが[、\s]*)",
-        r"|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
-        r"(?:よい|良い|いい|よろしい|大丈夫|問題(?:は|が)?(?:ない|ありません))",
-        r"(?:ですか|でしょうか|か)?",
-        r"|(?:で(?:進めるのは)?|の採用で)(?:どうですか|どうでしょうか?|いかが(?:でしょうか)?)",
-        r"|(?:で進め|を採用し|を選び)ますか|に賛成ですか)$",
-    );
-    let plan = Regex::new(approval)
-        .unwrap()
-        .captures(closing)
-        .and_then(|captures| captures.name("plan"))
-        .ok_or(approval_error)?;
-    // The recommendation check identifies B as the proposed plan. An affirmative
-    // switch can change what この案 refers to.
-    if plan.as_str() == "この案" {
-        let adopted_switch = Regex::new(concat!(
-            r"(?:(?<shared>B案|共有フォルダー?)|A案|メール添付|C案|ダッシュボード)",
-            r"に切り替え(?:ます。|、\s*\z)",
-        ))
-        .unwrap();
-        if adopted_switch
-            .captures_iter(&closing[..plan.start()])
-            .last()
-            .is_some_and(|choice| choice.name("shared").is_none())
-        {
-            return Err(approval_error);
-        }
+    let recommendation_end = [reason_first, proposal_first]
+        .into_iter()
+        .filter_map(|pattern| {
+            let regex = Regex::new(&pattern).unwrap();
+            regex.find_iter(decision).last().map(|found| found.end())
+        })
+        .max()
+        .ok_or("B案を選びたい理由")?;
+    if approval_target(&decision[recommendation_end..]) != Some(SharingMethod::SharedFolder) {
+        return Err("B案で進めてよいか");
     }
     Ok(())
+}
+
+const METHOD_NAMES: &str = r"A案|メール添付|B案|共有フォルダー?|C案|ダッシュボード";
+
+#[derive(Debug, PartialEq, Eq)]
+enum SharingMethod {
+    EmailAttachment,
+    SharedFolder,
+    Dashboard,
+}
+
+impl SharingMethod {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "A案" | "メール添付" => Some(Self::EmailAttachment),
+            "B案" | "共有フォルダ" | "共有フォルダー" => Some(Self::SharedFolder),
+            "C案" | "ダッシュボード" => Some(Self::Dashboard),
+            _ => None,
+        }
+    }
+}
+
+fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
+    let after_recommendation = after_recommendation.trim();
+    let closing = after_recommendation
+        .trim_end_matches(['。', '？', '?'])
+        .trim_end();
+    if !(after_recommendation.ends_with(['？', '?']) || closing.ends_with('か')) {
+        return None;
+    }
+    let approval = format!(
+        concat!(
+            r"(?<target>{methods}|この案)",
+            r"(?:(?:で|で進め(?:て(?:も)?|ようと思いますが[、\s]*)",
+            r"|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
+            r"(?:よい|良い|いい|よろしい|大丈夫|問題(?:は|が)?(?:ない|ありません))",
+            r"(?:ですか|でしょうか|か)?",
+            r"|(?:で(?:進めるのは)?|の採用で)(?:どうですか|どうでしょうか?|いかが(?:でしょうか)?)",
+            r"|(?:で進め|を採用し|を選び)ますか|に賛成ですか)\z",
+        ),
+        methods = METHOD_NAMES,
+    );
+    let target = Regex::new(&approval)
+        .unwrap()
+        .captures(closing)?
+        .name("target")?;
+    let selection = Regex::new(&format!(
+        r"(?<method>{METHOD_NAMES})(?<action>に切り替え|への切替|で進め|のまま進め|を採用し)"
+    ))
+    .unwrap();
+    // The preceding, checked recommendation starts this fixture at B.
+    let mut selected = Some(SharingMethod::SharedFolder);
+    for statement in closing[..target.start()].split('。').map(str::trim) {
+        if statement.is_empty() {
+            continue;
+        }
+        // Each intervening statement in this fixture can establish a choice,
+        // decline a change, or leave a later reference unresolved.
+        let mut actions = selection.captures_iter(statement);
+        let (Some(action), None) = (actions.next(), actions.next()) else {
+            selected = None;
+            continue;
+        };
+        let ending = &statement[action.get(0).unwrap().end()..];
+        match (&action["action"], ending) {
+            ("への切替", "は見送ります") | ("に切り替え", "る案は見送ります") =>
+                {}
+            ("への切替", _) => selected = None,
+            (_, "ます" | "ました" | "て進めます" | "、") => {
+                selected = SharingMethod::from_name(&action["method"]);
+            }
+            _ => selected = None,
+        }
+    }
+    if target.as_str() == "この案" {
+        return selected;
+    }
+    let named = SharingMethod::from_name(target.as_str())?;
+    selected
+        .is_none_or(|method| method == named)
+        .then_some(named)
 }
 
 #[test]
