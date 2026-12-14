@@ -600,7 +600,7 @@ fn editable_ranges(ranges: Vec<Range<usize>>, protected: &mut [Range<usize>]) ->
 }
 
 fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Option<Range<usize>> {
-    let (first, rest) = prose.split_first()?;
+    let first = prose.first()?;
     static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
     let notice = NOTICE.get_or_init(|| {
         regex::Regex::new(
@@ -613,26 +613,113 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
     let start = first.end - lead.len();
     let end = start + opening.end();
 
-    let mut following = text[end..first.end].trim_start();
-    if following.is_empty() {
-        let next = rest.first()?;
-        // Adjacent text events may be split by a Markdown line break.
-        let gap = text.get(first.end..next.start)?;
-        if !gap.trim().is_empty() && !matches!(gap.trim_matches([' ', '\t']), "\\\n" | "\\\r\n") {
-            return None;
+    let bom = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
+    let mut events = parser(text).into_offset_iter();
+    let paragraph_end = loop {
+        match events.next()? {
+            (Event::Start(Tag::Paragraph), range) => break range.end + bom,
+            (Event::Start(tag @ (Tag::Heading { .. } | Tag::MetadataBlock(_))), _) => {
+                let close = Event::End(tag.to_end());
+                events.by_ref().find(|(event, _)| *event == close)?;
+            }
+            _ => return None,
         }
-        following = text[next.clone()].trim_start();
+    };
+    let first_inline = events
+        .by_ref()
+        .find(|(event, _)| !matches!(event, Event::Start(Tag::Emphasis | Tag::Strong)))?;
+    if !matches!(first_inline.0, Event::Text(_))
+        || (first_inline.1.start + bom..first_inline.1.end + bom) != *first
+    {
+        return None;
     }
-    let request = following
-        .split_inclusive(['。', '！', '？', '!', '?'])
-        .next()?;
-    let request = request.strip_suffix(['。', '！', '!'])?.trim_end();
-    (request.ends_with("してください") || request.ends_with("して下さい")).then_some(start..end)
+
+    let paragraph_prose = &prose[..prose.partition_point(|span| span.start < paragraph_end)];
+    let mut protected = quote_ranges_in_prose(
+        text,
+        paragraph_prose,
+        true,
+        QuoteScope::ConsecutiveParagraphs,
+    );
+    protected.extend(
+        url_re()
+            .find_iter(&text[..paragraph_end])
+            .map(|m| m.range()),
+    );
+    let editable = editable_ranges(paragraph_prose.to_vec(), &mut protected);
+    let mut editable = &editable[editable.partition_point(|span| span.end <= end)..];
+
+    // Inline markup and continuation breaks do not split the sentence. An
+    // opaque character keeps protected text from supplying words or punctuation.
+    const PROTECTED_INLINE: char = '\u{fffc}';
+    let mut following = String::new();
+    for (event, range) in std::iter::once(first_inline).chain(events) {
+        let event_end = range.end + bom;
+        match event {
+            Event::End(TagEnd::Paragraph) => break,
+            _ if event_end <= end => {}
+            Event::Text(_) => {
+                let mut cursor = (range.start + bom).max(end);
+                while let Some((span, rest)) = editable.split_first()
+                    && span.start < event_end
+                {
+                    if cursor < span.start {
+                        following.push(PROTECTED_INLINE);
+                    }
+                    following.push_str(&text[cursor.max(span.start)..span.end]);
+                    cursor = span.end;
+                    editable = rest;
+                }
+                if cursor < event_end {
+                    following.push(PROTECTED_INLINE);
+                }
+            }
+            Event::Code(_)
+            | Event::InlineHtml(_)
+            | Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                following.push(PROTECTED_INLINE);
+            }
+            _ => {}
+        }
+    }
+
+    let (sentence, rest) = following
+        .split_once(['。', '！', '？', '!', '?'])
+        .unwrap_or((&following, ""));
+    let sentence = sentence.trim_end();
+    let attribution = rest
+        .trim_start()
+        .strip_prefix('と')
+        .unwrap_or("")
+        .trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace());
+    let reported = [
+        "言いま",
+        "言った",
+        "言ってい",
+        "伝え",
+        "書",
+        "話し",
+        "尋ね",
+        "聞",
+        "頼",
+        "依頼",
+        "記載",
+        "案内",
+        "報告",
+        "メール",
+    ]
+    .iter()
+    .any(|prefix| attribution.starts_with(prefix));
+    let request = ["ください", "下さい", "いただけますか"]
+        .iter()
+        .any(|ending| sentence.ends_with(ending));
+    (request && !reported).then_some(start..end)
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {
     check(text)?;
     let (prose, headings, lists, strong_spans) = prose_ranges(text);
+    let notice = additional_notice_before_request(text, &prose);
     let mut quotes = quote_ranges(text, &prose);
     quotes.extend(url_re().find_iter(text).map(|m| m.range()));
     let prose = editable_ranges(prose, &mut quotes);
@@ -742,7 +829,7 @@ pub fn analyze(text: &str) -> Result<Analysis, Error> {
             "背景から始まっています。結果や依頼を知りたい読み手が、そこまでたどり着けるか確認してください。",
             "読み手が知りたい結果や必要な操作を先に置けるか確認し、理解に欠かせない前提は保ってください。",
         );
-    } else if let Some(opening) = additional_notice_before_request(text, &prose) {
+    } else if let Some(opening) = notice {
         add(
             opening,
             "reader.result_location",

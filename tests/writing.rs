@@ -83,6 +83,12 @@ fn leading_action_flags_the_opening_and_keeps_conditions_with_the_request() {
         ("", ADDITIONAL_NOTICE, "\n", WORK_HOURS_REQUEST),
         ("", "もう一つ対応がありました。", "", WORK_HOURS_REQUEST),
         (
+            "**",
+            ADDITIONAL_NOTICE,
+            "",
+            "作業時間内にサンプルの動作を確認してください。**",
+        ),
+        (
             "\u{feff}# 作業案内\r\n\r\n",
             ADDITIONAL_NOTICE,
             "\\\r\n",
@@ -107,8 +113,9 @@ fn leading_action_flags_the_opening_and_keeps_conditions_with_the_request() {
         assert!(hits.next().is_none(), "{text:?}");
         assert_eq!(hit.start.byte, prefix.len(), "{text:?}");
         assert_eq!(hit.start.character, prefix.chars().count(), "{text:?}");
-        assert_eq!(hit.start.line, prefix.lines().count() + 1, "{text:?}");
-        assert_eq!(hit.start.column, 1, "{text:?}");
+        assert_eq!(hit.start.line, prefix.matches('\n').count() + 1, "{text:?}");
+        let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+        assert_eq!(hit.start.column, column, "{text:?}");
         assert_eq!(&text[hit.start.byte..hit.end.byte], opening);
         assert!(hit.review_action.contains("条件") && hit.review_action.contains("先に"));
     }
@@ -144,6 +151,117 @@ fn leading_action_does_not_use_protected_markdown() {
         format!("{ADDITIONAL_NOTICE}「{WORK_HOURS_REQUEST}」と伝えました。"),
         format!("{ADDITIONAL_NOTICE}[{WORK_HOURS_REQUEST}](https://example.test)"),
         format!("{ADDITIONAL_NOTICE}\n\n> これは引用です。\n\n{WORK_HOURS_REQUEST}"),
+    ] {
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_recognizes_requests_with_inline_markdown_and_line_breaks() {
+    for request in [
+        "**作業時間内に**サンプルの動作を確認してください。",
+        "作業時間内にサンプルの動作を**確認してください。**",
+        "作業時間内に`sample.exe`を確認してください。",
+        "「サンプル。」フォルダーの内容を確認してください。",
+        "作業時間内に\nサンプルの動作を確認してください。",
+        "作業時間内にサンプルの動作を確認して\nください。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}");
+        let analysis = analyze(&text).unwrap();
+        let hits: Vec<_> = analysis
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .collect();
+        assert_eq!(hits.len(), 1, "{text:?}");
+        assert_eq!(
+            &text[hits[0].start.byte..hits[0].end.byte],
+            ADDITIONAL_NOTICE,
+        );
+    }
+}
+
+#[test]
+fn leading_action_recognizes_polite_requests_and_sentences_without_a_final_stop() {
+    for request in [
+        "作業時間内にサンプルの動作をご確認ください。",
+        "作業時間内にサンプルの動作を確認していただけますか？",
+        "作業時間内にサンプルの動作をご確認いただけますか。",
+        "作業時間内にサンプルの動作を確認してください",
+        "作業時間内にサンプルをご確認ください。と言っても、難しければ明日で大丈夫です。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}");
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|finding| finding.rule == "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_ignores_reported_speech() {
+    for (open, close) in [
+        ("\"", "\""),
+        ("'", "'"),
+        ("“", "”"),
+        ("‘", "’"),
+        ("&quot;", "&quot;"),
+    ] {
+        let text = format!(
+            "{ADDITIONAL_NOTICE}担当者は{open}{WORK_HOURS_REQUEST}{close}とメールに書きました。"
+        );
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+    for request in [
+        "担当者は“**作業時間内に**サンプルの動作を確認してください。”とメールに書きました。",
+        "担当者は\"作業時間内に\nサンプルの動作を確認してください。\"と伝えました。",
+        "担当者は作業時間内にサンプルの動作をご確認ください！と伝えました。",
+        "担当者は作業時間内にサンプルの動作を確認していただけますか？と尋ねました。",
+        "担当者は作業時間内にサンプルをご確認ください！と、伝えました。",
+        "担当者は`確認してください。`という文を記録しました。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}");
+        assert!(
+            analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .all(|finding| finding.rule != "reader.result_location"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn leading_action_stays_in_the_opening_paragraph() {
+    for text in [
+        format!("{ADDITIONAL_NOTICE}\n\n{WORK_HOURS_REQUEST}"),
+        format!("{ADDITIONAL_NOTICE}\n\n- {WORK_HOURS_REQUEST}"),
+        format!("{ADDITIONAL_NOTICE}\n\n## 作業\n\n{WORK_HOURS_REQUEST}"),
+        format!(
+            "[{WORK_HOURS_REQUEST}](https://example.test)\n\n{ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}"
+        ),
+        format!(
+            "[{WORK_HOURS_REQUEST}](https://example.test) {ADDITIONAL_NOTICE}{WORK_HOURS_REQUEST}"
+        ),
     ] {
         assert!(
             analyze(&text)
