@@ -713,6 +713,110 @@ fn reply_rewrite_rejects_moving_a_break_when_rows_are_reordered() {
 }
 
 #[test]
+fn rewrite_rejects_a_break_left_at_the_old_row_number() {
+    let (head_and_receipt, change) = RESERVATION_TABLE.rsplit_once('\n').unwrap();
+    let (head, receipt) = head_and_receipt.rsplit_once('\n').unwrap();
+    let moved = format!(
+        "{head}\n{}\n{}",
+        change.replace("更新します。通知も", "更新します。<br>通知も"),
+        receipt.replace("<br>", "")
+    );
+    let request = json!({"text": RESERVATION_TABLE});
+    let html = render_markdown(&moved);
+    assert!(html.contains("<td>変更</td><td>予約内容を更新します。<br>通知も送信します。</td>"));
+    assert!(finish(&request, &moved).is_err());
+    let kept = format!("{head}\n{change}\n{receipt}");
+    assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
+}
+
+#[test]
+fn reply_rewrite_paraphrases_cells_in_tables_with_identical_headers() {
+    let second_table = RESERVATION_TABLE
+        .replace(
+            "受付番号を表示します。<br>確認メールも送信します。",
+            "受付票を発行します。",
+        )
+        .replace(RESERVATION_CHANGE, "窓口で手続きを受け付けます。");
+    let original = format!("{RESERVATION_TABLE}\n\n{second_table}");
+    let revised = original.replace("受付番号を表示します。", "受付番号が画面に出ます。");
+    let request = json!({"text": original, "question": "予約の受付や変更をするとどうなりますか？"});
+
+    let result = finish(&request, &revised).unwrap();
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(
+        html.contains("<td>受付</td><td>受付番号が画面に出ます。<br>確認メールも送信します。</td>")
+    );
+
+    let both_tables_revised = revised.replace("受付票を発行します。", "受付票をお渡しします。");
+    assert_eq!(
+        finish(&request, &both_tables_revised).unwrap()["rewritten_text"],
+        both_tables_revised
+    );
+
+    let identical_table_without_break = RESERVATION_TABLE.replace("<br>", "");
+    let original = format!("{RESERVATION_TABLE}\n\n{identical_table_without_break}");
+    let revised_table =
+        RESERVATION_TABLE.replace("受付番号を表示します。", "受付番号が画面に出ます。");
+    let revised = format!("{revised_table}\n\n{identical_table_without_break}");
+    let request = json!({"text": original, "question": "予約の受付や変更をするとどうなりますか？"});
+    assert_eq!(
+        finish(&request, &revised).unwrap()["rewritten_text"],
+        revised
+    );
+}
+
+#[test]
+fn rewrite_keeps_cell_breaks_with_their_table_when_headers_and_rows_overlap() {
+    let second_with_break =
+        RESERVATION_TABLE.replace(RESERVATION_CHANGE, "窓口で手続きを受け付けます。");
+    let second = second_with_break.replace("<br>", "");
+    let original = format!("{RESERVATION_TABLE}\n\n{second}");
+    let reordered = format!("{second}\n\n{RESERVATION_TABLE}");
+    let wrong_table = format!(
+        "{second_with_break}\n\n{}",
+        RESERVATION_TABLE.replace("<br>", "")
+    );
+    for request in [
+        json!({"text": original}),
+        json!({"text": original, "question": "受付や変更をするとどうなりますか？"}),
+    ] {
+        assert!(finish(&request, &reordered).is_ok());
+        assert!(finish(&request, &wrong_table).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_paraphrases_a_cell_in_a_row_with_an_empty_label() {
+    let original = RESERVATION_TABLE.replace("| 受付 |", "| |");
+    let revised = original.replace("受付番号を表示します。", "受付番号が画面に出ます。");
+    let request = json!({"text": original, "question": "受付結果はどうなりますか？"});
+
+    let result = finish(&request, &revised).unwrap();
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(
+        html.contains("<td></td><td>受付番号が画面に出ます。<br>確認メールも送信します。</td>")
+    );
+}
+
+#[test]
+fn reply_rewrite_paraphrases_a_cell_in_a_row_with_a_repeated_label() {
+    let original = RESERVATION_TABLE.replace("| 変更 |", "| 受付 |");
+    let revised = original.replace("受付番号を表示します。", "受付番号が画面に出ます。");
+    let request = json!({"text": original, "question": "受付結果はどうなりますか？"});
+
+    let result = finish(&request, &revised).unwrap();
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(
+        html.contains("<td>受付</td><td>受付番号が画面に出ます。<br>確認メールも送信します。</td>")
+    );
+    let moved_between_unmatched_rows = revised.replacen("<br>", "", 1).replace(
+        RESERVATION_CHANGE,
+        "予約の内容を新しくします。<br>変更のお知らせも送ります。",
+    );
+    assert!(finish(&request, &moved_between_unmatched_rows).is_err());
+}
+
+#[test]
 fn table_cell_breaks_do_not_relax_protection_of_other_markdown() {
     for (original, revised) in [
         (
