@@ -1,9 +1,10 @@
 //! AI rewriting uses the operator's authenticated Codex CLI, never an API key.
 use crate::{Error, QuoteScope};
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     ops::Range,
@@ -88,28 +89,176 @@ pub fn prepare(input: &Value) -> Result<String, Error> {
          入力JSON:\n{input}"
     ))
 }
-fn protected(text: &str) -> Vec<String> {
-    let (prose, _, _, _) = crate::prose_ranges(text);
-    // Preserve each contiguous non-prose source span, including its whitespace.
-    let mut out: Vec<String> = crate::quote_ranges(text, &prose)
+#[derive(Default)]
+struct EditableBreaks<'a> {
+    ranges: Vec<Range<usize>>,
+    table_count: usize,
+    table_cells: BTreeMap<(usize, usize, usize), usize>,
+    other_html: Vec<&'a str>,
+}
+
+fn overlaps(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
+    let index = ranges.partition_point(|item| item.end <= range.start);
+    ranges.get(index).is_some_and(|item| item.start < range.end)
+}
+
+fn editable_breaks(text: &str) -> EditableBreaks<'_> {
+    let mut breaks = EditableBreaks::default();
+    let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
+    let mut commonmark_breaks = Vec::new();
+    let mut html = Vec::new();
+    let mut excluded = 0;
+    for (event, range) in crate::parser(text).into_offset_iter() {
+        update_break_exclusion(&event, &mut excluded);
+        let range = range.start + prefix..range.end + prefix;
+        match event {
+            Event::HardBreak if excluded == 0 => commonmark_breaks.push(range),
+            Event::InlineHtml(_) | Event::Html(_) => {
+                let source = &text[range.clone()];
+                if excluded == 0 && matches!(event, Event::InlineHtml(_)) && source == "<br>" {
+                    commonmark_breaks.push(range.clone());
+                }
+                html.push((range, source));
+            }
+            _ => {}
+        }
+    }
+
+    if !commonmark_breaks.is_empty() {
+        collect_editable_breaks(text, prefix, &commonmark_breaks, &mut breaks);
+    }
+    breaks.other_html = html
         .into_iter()
-        .map(|range| text[range].to_string())
+        .filter(|(range, _)| !overlaps(&breaks.ranges, range))
+        .map(|(_, source)| source)
         .collect();
+    breaks.other_html.sort_unstable();
+    breaks
+}
+
+fn update_break_exclusion(event: &Event<'_>, excluded: &mut usize) {
+    match event {
+        Event::Start(Tag::BlockQuote(_) | Tag::Link { .. } | Tag::Image { .. }) => *excluded += 1,
+        Event::End(TagEnd::BlockQuote(_) | TagEnd::Link | TagEnd::Image) => *excluded -= 1,
+        _ => {}
+    }
+}
+
+fn collect_editable_breaks(
+    text: &str,
+    prefix: usize,
+    commonmark_breaks: &[Range<usize>],
+    breaks: &mut EditableBreaks<'_>,
+) {
+    let (prose, _, _, _) = crate::prose_ranges_with_headings(text, true);
+    let prose_quotes = crate::quote_ranges(text, &prose);
+    let answer_quotes =
+        crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs);
+    let (mut row, mut column) = (0, 0);
+    let mut excluded = 0;
+    let mut in_cell = false;
+    let mut in_paragraph = false;
+    let mut first_break = 0;
+    let mut has_other_html = false;
+    for (event, range) in
+        crate::parser_with_options(text, Options::ENABLE_TABLES).into_offset_iter()
+    {
+        update_break_exclusion(&event, &mut excluded);
+        let range = range.start + prefix..range.end + prefix;
+        match event {
+            Event::Start(Tag::Table(_)) => {
+                breaks.table_count += 1;
+                row = 0;
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                row += 1;
+                column = 0;
+            }
+            Event::Start(Tag::TableCell | Tag::Paragraph) => {
+                in_cell = matches!(event, Event::Start(Tag::TableCell));
+                in_paragraph = !in_cell;
+                column += usize::from(in_cell);
+                first_break = breaks.ranges.len();
+                has_other_html = false;
+            }
+            Event::End(TagEnd::TableCell | TagEnd::Paragraph) => {
+                // Inline HTML has no nesting events. Use literal checks for
+                // breaks in a cell or paragraph that also contains other HTML.
+                if has_other_html {
+                    breaks.ranges.truncate(first_break);
+                }
+                let count = breaks.ranges.len() - first_break;
+                if in_cell && count > 0 {
+                    breaks
+                        .table_cells
+                        .insert((breaks.table_count, row, column), count);
+                }
+                in_cell = false;
+                in_paragraph = false;
+            }
+            Event::InlineHtml(tag) if tag.as_ref() != "<br>" => has_other_html = true,
+            Event::HardBreak | Event::InlineHtml(_) => {
+                let in_scope = if matches!(event, Event::HardBreak) {
+                    in_paragraph
+                } else {
+                    in_cell
+                };
+                // Require the GFM parser to agree with the literal protection parser.
+                if in_scope
+                    && excluded == 0
+                    && !overlaps(&prose_quotes, &range)
+                    && !overlaps(&answer_quotes, &range)
+                    && commonmark_breaks
+                        .binary_search_by_key(&range.start, |item| item.start)
+                        .is_ok_and(|index| commonmark_breaks[index] == range)
+                {
+                    breaks.ranges.push(range);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn protected<'a>(text: &'a str, breaks: &[Range<usize>]) -> Vec<&'a str> {
+    let (mut prose, _, _, _) = crate::prose_ranges(text);
+    // Preserve each contiguous non-prose source span, including its whitespace.
+    let mut out: Vec<_> = crate::quote_ranges(text, &prose)
+        .into_iter()
+        .map(|range| &text[range])
+        .collect();
+    if !breaks.is_empty() {
+        prose.extend_from_slice(breaks);
+        prose.sort_unstable_by_key(|range| range.start);
+    }
     let mut cursor = 0;
     for range in prose {
         if cursor < range.start {
             let span = &text[cursor..range.start];
             if !span.trim().is_empty() {
-                out.push(span.to_string());
+                out.push(span);
             }
         }
-        cursor = range.end;
+        cursor = cursor.max(range.end);
     }
     if cursor < text.len() && !text[cursor..].trim().is_empty() {
-        out.push(text[cursor..].to_string());
+        out.push(&text[cursor..]);
     }
-    out.extend(crate::url_re().find_iter(text).map(|m| m.as_str().into()));
+    out.extend(crate::url_re().find_iter(text).map(|m| m.as_str()));
     out
+}
+
+fn protected_count(text: &str, source: &str, breaks: &[Range<usize>]) -> usize {
+    let mut end = 0;
+    breaks
+        .iter()
+        .map(|range| {
+            let count = text[end..range.start].matches(source).count();
+            end = range.end;
+            count
+        })
+        .sum::<usize>()
+        + text[end..].matches(source).count()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,7 +275,10 @@ enum LiteralKind {
     Url,
 }
 
-fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>) {
+fn protected_in_answer<'a>(
+    text: &'a str,
+    breaks: &[Range<usize>],
+) -> (Vec<(LiteralKind, &'a str)>, Vec<CowStr<'a>>) {
     let (prose, _, _, _) = crate::prose_ranges_with_headings(text, true);
     let prefix = usize::from(text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     let source = |range: Range<usize>| &text[range.start + prefix..range.end + prefix];
@@ -169,6 +321,12 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
             Event::Start(Tag::MetadataBlock(_)) => LiteralKind::Metadata,
             Event::Start(Tag::HtmlBlock) | Event::Html(_) => LiteralKind::Html,
             Event::Code(_) => LiteralKind::Code,
+            Event::InlineHtml(html)
+                if html.as_ref() == "<br>"
+                    && overlaps(breaks, &(range.start + prefix..range.end + prefix)) =>
+            {
+                continue;
+            }
             Event::InlineHtml(html) => {
                 let tag = html.trim_start_matches('<');
                 let name = tag
@@ -212,12 +370,17 @@ fn protected_in_answer(text: &str) -> (Vec<(LiteralKind, &str)>, Vec<CowStr<'_>>
     (out, code_text)
 }
 
-fn preserve_answer_literals<'a>(original: &str, rewritten: &'a str) -> Option<Cow<'a, str>> {
+fn preserve_answer_literals<'a>(
+    original: &str,
+    rewritten: &'a str,
+    original_breaks: &[Range<usize>],
+    rewritten_breaks: &[Range<usize>],
+) -> Option<Cow<'a, str>> {
     if original.starts_with('\u{feff}') != rewritten.starts_with('\u{feff}') {
         return None;
     }
-    let before = protected_in_answer(original);
-    let after = protected_in_answer(rewritten);
+    let before = protected_in_answer(original, original_breaks);
+    let after = protected_in_answer(rewritten, rewritten_breaks);
     if before == after {
         return Some(Cow::Borrowed(rewritten));
     }
@@ -235,7 +398,7 @@ fn preserve_answer_literals<'a>(original: &str, rewritten: &'a str) -> Option<Co
     for newline in ["\n", "\r\n", "\r"] {
         restored.truncate(rewritten.len());
         restored.push_str(newline);
-        if before == protected_in_answer(&restored) {
+        if before == protected_in_answer(&restored, rewritten_breaks) {
             return Some(Cow::Owned(restored));
         }
     }
@@ -258,17 +421,45 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
     }
     let answer = input.get("question").is_some();
     let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
+    let before = editable_breaks(original);
+    let after = editable_breaks(rewritten);
+    // A question-scoped rewrite may omit unrelated tables, shifting cell positions.
+    let compare_cells = !answer || before.table_count == after.table_count;
+    let preserved_table_breaks = if compare_cells {
+        before
+            .table_cells
+            .iter()
+            .all(|(cell, count)| after.table_cells.get(cell).unwrap_or(&0) >= count)
+    } else {
+        after.table_cells.values().sum::<usize>() >= before.table_cells.values().sum::<usize>()
+    };
+    if !preserved_table_breaks {
+        return Err(Error(protected_error));
+    }
+    // Apply the break rule only when the other HTML matches.
+    let (original_breaks, rewritten_breaks) = if before.other_html == after.other_html
+        && (compare_cells || before.table_cells.is_empty())
+    {
+        (before.ranges.as_slice(), after.ranges.as_slice())
+    } else {
+        (&[][..], &[][..])
+    };
     let verified_answer;
     let rewritten = if answer {
         verified_answer =
-            preserve_answer_literals(original, rewritten).ok_or(Error(protected_error))?;
+            preserve_answer_literals(original, rewritten, original_breaks, rewritten_breaks)
+                .ok_or(Error(protected_error))?;
         crate::check(&verified_answer)?;
         &verified_answer
     } else {
         rewritten
     };
     let count_changed = |s: &str| original.matches(s).count() != rewritten.matches(s).count();
-    let protected_changed = !answer && protected(original).iter().any(|s| count_changed(s));
+    let protected_changed = !answer
+        && protected(original, original_breaks).iter().any(|s| {
+            protected_count(original, s, original_breaks)
+                != protected_count(rewritten, s, rewritten_breaks)
+        });
     let kept_word_changed = input
         .get("preserve")
         .and_then(Value::as_array)
@@ -414,13 +605,13 @@ pub fn needs_context(input: &Value) -> Option<Value> {
             .and_then(Value::as_str)
             .map(|text| {
                 if input.get("question").is_some() {
-                    protected_in_answer(text)
+                    protected_in_answer(text, &[])
                         .0
                         .into_iter()
-                        .map(|(_, source)| source.to_owned())
+                        .map(|(_, source)| source)
                         .collect()
                 } else {
-                    protected(text)
+                    protected(text, &[])
                 }
             })
             .unwrap_or_default();
@@ -430,8 +621,7 @@ pub fn needs_context(input: &Value) -> Option<Value> {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_str)
-                .map(String::from),
+                .filter_map(Value::as_str),
         );
         if protected_text.iter().any(|t| count_emoji(t) > 0) {
             missing.push("protected_emoji".into());

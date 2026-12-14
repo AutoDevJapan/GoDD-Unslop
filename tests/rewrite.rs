@@ -592,6 +592,216 @@ fn evaluation_renders_result_and_note_on_separate_lines_in_one_table_cell() {
     );
     assert!(html.contains("<td>受付済みと表示します。確認メールも送信します。</td>"));
 }
+
+const RESERVATION_TABLE: &str = concat!(
+    "| 操作 | 結果 |\n",
+    "| --- | --- |\n",
+    "| 受付 | 受付番号を表示します。<br>確認メールも送信します。 |\n",
+    "| 変更 | 予約内容を更新します。通知も送信します。 |",
+);
+const RESERVATION_CHANGE: &str = "予約内容を更新します。通知も送信します。";
+
+#[test]
+fn rewrite_adds_a_second_table_cell_break() {
+    let request = json!({"text": RESERVATION_TABLE});
+    let revised = RESERVATION_TABLE.replace(
+        RESERVATION_CHANGE,
+        "予約内容を更新します。<br>通知も送信します。",
+    );
+
+    let result = finish(&request, &revised).unwrap();
+    assert_eq!(result["rewritten_text"], revised);
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(html.contains("<td>受付番号を表示します。<br>確認メールも送信します。</td>"));
+    assert!(html.contains("<td>予約内容を更新します。<br>通知も送信します。</td>"));
+}
+
+#[test]
+fn reply_rewrite_adds_the_first_table_cell_break() {
+    let original = RESERVATION_TABLE.replace("<br>", "");
+    let request = json!({
+        "text": original,
+        "question": "予約の受付や変更をするとどうなりますか？",
+    });
+
+    let result = finish(&request, RESERVATION_TABLE).unwrap();
+    assert_eq!(result["rewritten_text"], RESERVATION_TABLE);
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(html.contains("<td>受付番号を表示します。<br>確認メールも送信します。</td>"));
+}
+
+#[test]
+fn table_cell_breaks_cannot_be_removed_or_moved_to_another_cell() {
+    let removed = RESERVATION_TABLE.replace("<br>", "");
+    let moved = removed.replace("更新します。通知も", "更新します。<br>通知も");
+    for request in [
+        json!({"text": RESERVATION_TABLE}),
+        json!({"text": RESERVATION_TABLE, "question": "予約できると何が表示されますか？"}),
+    ] {
+        assert!(finish(&request, RESERVATION_TABLE).is_ok());
+        assert!(finish(&request, &removed).is_err());
+        assert!(finish(&request, &moved).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_can_omit_a_table_before_one_with_a_cell_break() {
+    let original =
+        format!("| 店舗 | 営業時間 |\n| --- | --- |\n| 北口 | 10時から |\n\n{RESERVATION_TABLE}");
+    let request = json!({"text": original, "question": "予約できると何が表示されますか？"});
+    assert_eq!(
+        finish(&request, RESERVATION_TABLE).unwrap()["rewritten_text"],
+        RESERVATION_TABLE
+    );
+    let removed = RESERVATION_TABLE.replace("<br>", "");
+    assert!(finish(&request, &removed).is_err());
+    let outside_table = "受付番号を表示します。<br>確認メールも送信します。";
+    assert!(finish(&request, outside_table).is_err());
+}
+
+#[test]
+fn table_cell_breaks_do_not_relax_protection_of_other_markdown() {
+    for (original, revised) in [
+        (
+            "`変更します。案内します。`",
+            "`変更します。<br>案内します。`",
+        ),
+        (
+            "「変更します。案内します。」",
+            "「変更します。<br>案内します。」",
+        ),
+        (
+            "<q>変更します。案内します。</q>",
+            "<q>変更します。<br>案内します。</q>",
+        ),
+        (
+            "<code>変更します。案内します。</code>",
+            "<code>変更します。<br>案内します。</code>",
+        ),
+        (
+            "[案内](https://example.test/help)",
+            "[案<br>内](https://example.test/help)",
+        ),
+        (
+            "変更します。<br class=\"note\">案内します。",
+            "変更します。<br class=\"other\">案内します。",
+        ),
+    ] {
+        let before = RESERVATION_TABLE.replace(RESERVATION_CHANGE, original);
+        let after = RESERVATION_TABLE.replace(RESERVATION_CHANGE, revised);
+        for request in [
+            json!({"text": before}),
+            json!({"text": before, "question": "予約を変更するとどうなりますか？"}),
+        ] {
+            assert!(finish(&request, &before).is_ok(), "{original}");
+            assert!(finish(&request, &after).is_err(), "{original} -> {revised}");
+        }
+    }
+}
+
+#[test]
+fn adding_a_table_cell_break_keeps_existing_html_in_other_cells() {
+    let original = RESERVATION_TABLE.replace("| 変更 |", "| <em>変更</em> |");
+    let revised = original.replace("更新します。通知も", "更新します。<br>通知も");
+    let with_attributes = revised.replace("<em>", "<em class=\"note\">");
+    let new_html = revised.replace("通知も送信します。", "<span>通知も送信します。</span>");
+    for request in [
+        json!({"text": original}),
+        json!({"text": original, "question": "予約を変更するとどうなりますか？"}),
+    ] {
+        assert_eq!(
+            finish(&request, &revised).unwrap()["rewritten_text"],
+            revised
+        );
+        assert!(finish(&request, &with_attributes).is_err());
+        assert!(finish(&request, &new_html).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_only_allows_the_plain_break_tag_in_table_cells() {
+    let original = RESERVATION_TABLE.replace("<br>", "");
+    let request = json!({"text": original, "question": "予約できると何が表示されますか？"});
+    for tag in ["<br class=\"note\">", "<span>", "<br/>"] {
+        let revised = RESERVATION_TABLE.replace("<br>", tag);
+        assert!(finish(&request, &revised).is_err(), "{tag}");
+    }
+    let outside_cell = format!("{original}\n\n変更します。<br>案内します。");
+    assert!(finish(&request, &outside_cell).is_err());
+}
+
+#[test]
+fn table_cell_breaks_respect_explicit_preserve_terms() {
+    let revised = RESERVATION_TABLE.replace("更新します。通知も", "更新します。<br>通知も");
+    for term in ["<br>", "更新します。通知も"] {
+        let request = json!({"text": RESERVATION_TABLE, "preserve": [term]});
+        assert!(finish(&request, &revised).is_err(), "{term}");
+        let reply = json!({
+            "text": RESERVATION_TABLE,
+            "question": "予約の受付や変更をするとどうなりますか？",
+            "preserve": [term],
+        });
+        assert!(finish(&reply, &revised).is_err(), "{term}");
+    }
+}
+
+const CURRENT_SAVE_BEHAVIOR: &str = "現在は、保存に失敗しても完了と表示されます。";
+const SAVE_FAILURE_IMPACT: &str = "そのまま閉じると、入力した内容が失われることがあります。";
+const SAVE_FAILURE_REQUEST: &str = "保存に失敗した場合は、再試行できる表示に変えてもらえますか？";
+
+#[test]
+fn rewrite_can_make_the_request_a_paragraph_after_a_hard_break() {
+    for hard_break in ["\\\n", "  \n", "\\\r\n", "  \r\n"] {
+        let newline = hard_break.trim_start_matches(['\\', ' ']);
+        let original = format!(
+            "{CURRENT_SAVE_BEHAVIOR}{hard_break}{SAVE_FAILURE_IMPACT}{hard_break}{SAVE_FAILURE_REQUEST}"
+        );
+        let revised = format!(
+            "{CURRENT_SAVE_BEHAVIOR}{hard_break}{SAVE_FAILURE_IMPACT}{newline}{newline}{SAVE_FAILURE_REQUEST}"
+        );
+
+        let result = finish(&json!({"text": original}), &revised).unwrap();
+        assert_eq!(result["rewritten_text"], revised);
+        let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+        assert_eq!(
+            html,
+            format!(
+                "<p>{CURRENT_SAVE_BEHAVIOR}<br />\n{SAVE_FAILURE_IMPACT}</p>\n<p>{SAVE_FAILURE_REQUEST}</p>\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn changing_a_prose_hard_break_keeps_protected_source() {
+    let original =
+        format!("{CURRENT_SAVE_BEHAVIOR}\\\n{SAVE_FAILURE_IMPACT}\\\n{SAVE_FAILURE_REQUEST}");
+    let revised =
+        format!("{CURRENT_SAVE_BEHAVIOR}\\\n{SAVE_FAILURE_IMPACT}\n\n{SAVE_FAILURE_REQUEST}");
+    for literal in [
+        "> 原文です。\\\n> 続きです。",
+        "原文は「原文です。\\\n続きです。」です。",
+        "```text\n原文です。\\\n続きです。\n```",
+        "原文は<a title=\"原文です。\\\n続きです。\">案内</a>です。",
+        "[原文です。\\\n続きです。](/guide)",
+    ] {
+        let request = json!({"text": format!("{original}\n\n{literal}")});
+        let accepted = format!("{revised}\n\n{literal}");
+        let changed = literal.replace("\\\n", "\n\n");
+        assert!(finish(&request, &accepted).is_ok(), "{literal}");
+        assert!(
+            finish(&request, &format!("{revised}\n\n{changed}")).is_err(),
+            "{literal}"
+        );
+    }
+
+    let request = json!({
+        "text": original,
+        "preserve": [format!("{SAVE_FAILURE_IMPACT}\\\n")],
+    });
+    assert!(finish(&request, &revised).is_err());
+}
+
 #[test]
 fn layout_warnings_distinguish_line_break_and_blank_line_distance() {
     let original = "確認は終わりました。\n結果に問題はありません。\n\n次の案件を説明します。\n担当者は火曜日までに資料を用意します。";
