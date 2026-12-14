@@ -394,6 +394,58 @@ fn leading_action_distinguishes_attribution_from_independent_sentences() {
 }
 
 #[test]
+fn leading_action_recognizes_receipts_in_both_sender_positions() {
+    let question = "夕方までに申込書を確認してもらえますか？";
+    for attribution in [
+        "というメールが担当者から届きました。",
+        "と担当者からメールが届きました。",
+        "というメールが届きました。",
+        "という問い合わせが担当者からありました。",
+        "と担当者から問い合わせがありました。",
+        "との連絡がお客様から届いた。",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{attribution}");
+        assert_leading_action_count(&text, 0);
+    }
+    for independent in [
+        "メールが担当者から届きました。",
+        "とはいえメールが担当者から届きました。",
+        "\n\nというメールが担当者から届きました。",
+        "<code>というメールが担当者から届きました。</code>",
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{independent}");
+        assert_leading_action_count(&text, 1);
+    }
+    let quoted =
+        format!("{ADDITIONAL_NOTICE}<q>{question}</q>というメールが担当者から届きました。");
+    assert_leading_action_count(&quoted, 0);
+}
+
+#[test]
+fn leading_action_distinguishes_conditional_receipts_from_completed_reports() {
+    for (receipt, expected) in [
+        ("との案内がありましたら転送します。", 1),
+        ("との案内がありました。あとで転送します。", 0),
+        ("と担当者からメールが届きましたら転送します。", 1),
+        ("と担当者からメールが届きました。", 0),
+        ("というメールが担当者から届いたら転送します。", 1),
+        ("というメールが担当者から届きました", 0),
+        ("という問い合わせが担当者からあった場合は転送します。", 1),
+        ("という問い合わせが担当者からありました。", 0),
+        ("とメールが届きましたら転送します。", 1),
+        ("とメールがあれば転送します。", 1),
+        ("とメールが届きました。", 0),
+        ("とメールに書きました。", 0),
+        ("とメールに書いてありました。", 0),
+        ("との案内がありました？", 1),
+        ("との案内がありました！あとで転送します。", 0),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}資料を送ってください。{receipt}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";

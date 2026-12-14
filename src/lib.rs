@@ -713,7 +713,50 @@ fn continues_reported_utterance(rest: &str) -> bool {
         return false;
     };
     let attribution = attribution.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace());
-    if [
+    static REPORT: OnceLock<regex::Regex> = OnceLock::new();
+    let report = REPORT.get_or_init(|| {
+        // Receipt clause forms after quotative と.
+        //   [sender から] + message が + receipt
+        //   いう/の + message が + [sender から] + receipt
+        let participant = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:さん)?|みんな)";
+        let sender = format!(r"{participant}から[\s、]*");
+        let message_subject = r"(?:メール|連絡|案内|報告|問い合わせ)が[\s、]*";
+        regex::Regex::new(&format!(
+            r"(?x)\A(?:
+                {participant}[がは][\s、]*
+                    (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
+                    | 言(?:いました|った) | [書聞](?:きました|いた))
+                | (?P<receipt_subject>
+                    (?:{sender})?{message_subject}
+                    | (?:いう|の){message_subject}(?:{sender})?
+                )
+            )",
+        ))
+        .expect("constant reported speech pattern")
+    });
+    if let Some(report) = report.captures(attribution) {
+        return report.name("receipt_subject").is_none_or(|subject| {
+            let predicate = &attribution[subject.end()..];
+            // A completed receipt has sentence punctuation or ends the text.
+            [
+                "ありました",
+                "あった",
+                "届きました",
+                "届いた",
+                "来ました",
+                "来た",
+            ]
+            .iter()
+            .any(|verb| {
+                predicate.strip_prefix(verb).is_some_and(|tail| {
+                    let tail = tail.trim_start();
+                    tail.is_empty() || tail.starts_with(['。', '！', '!'])
+                })
+            })
+        });
+    }
+
+    [
         "言いま",
         "言った",
         "言ってい",
@@ -731,29 +774,6 @@ fn continues_reported_utterance(rest: &str) -> bool {
     ]
     .iter()
     .any(|prefix| attribution.starts_with(prefix))
-    {
-        return true;
-    }
-
-    static REPORT: OnceLock<regex::Regex> = OnceLock::new();
-    REPORT
-        .get_or_init(|| {
-            // A speaker takes a speech verb. A quoted or source-marked
-            // message takes the same receipt forms across message types.
-            let participant = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:さん)?|みんな)";
-            let message = r"(?:メール|連絡|案内|報告|問い合わせ)";
-            let receipt = r"(?:ありました|あった|届きました|届いた|来ました|来た)";
-            regex::Regex::new(&format!(
-                r"(?x)\A(?:
-                    {participant}[がは][\s、]*
-                        (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
-                        | 言(?:いました|った) | [書聞](?:きました|いた))
-                    | (?:いう|の|{participant}から[\s、]*){message}が{receipt}
-                )",
-            ))
-            .expect("constant reported speech pattern")
-        })
-        .is_match(attribution)
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {
