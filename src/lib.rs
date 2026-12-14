@@ -779,14 +779,22 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
     if tail.is_empty() || tail.starts_with(['。', '！', '!', 'が']) {
         return true;
     }
-    if let Some(clause) = tail.strip_prefix(['、', '，', ',']) {
-        // A comma can separate a follow-up or precede its quotative frame.
-        return !clause.trim_start().strip_prefix('と').is_some_and(|frame| {
-            let frame = frame.trim_start();
-            ["いう", "の", "思", "考", "認識"]
-                .iter()
-                .any(|prefix| frame.starts_with(prefix))
-        });
+    let after_comma = tail.strip_prefix(['、', '，', ',']);
+    let clause = after_comma.unwrap_or(tail).trim_start();
+    if let Some(frame) = clause.strip_prefix('と').map(str::trim_start) {
+        if let Some(fact) = frame.strip_prefix("いう事実") {
+            return confirms_receipt_fact(fact.trim_start());
+        }
+        // An adjacent quotative frame can carry the assertion instead.
+        if ["いう", "の", "思", "考", "認識"]
+            .iter()
+            .any(|prefix| frame.starts_with(prefix))
+        {
+            return false;
+        }
+    }
+    if after_comma.is_some() {
+        return true;
     }
     if let Some(clause) = tail.strip_prefix("ので") {
         // The explanatory copula can share the start of causal ので.
@@ -795,7 +803,7 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
             regex::Regex::new(
                 r"(?x)\A(?:
                     (?:は\s*)?(?:な(?:い|く|かった|ければ|きゃ)|ありません)
-                    | す(?:か|[？?]) | しょう
+                    | す(?:か|[？?]) | は\s*(?:[。？?]|\z) | しょう
                     | あれば | あっても | (?:ある|あった|した)(?:ら|なら|場合)
                 )",
             )
@@ -807,6 +815,22 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
         let clause = clause.trim_start();
         !clause.starts_with("といって") && !clause.starts_with("と言って")
     })
+}
+
+fn confirms_receipt_fact(fact: &str) -> bool {
+    static CONFIRMATION: OnceLock<regex::Regex> = OnceLock::new();
+    CONFIRMATION
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?x)\A(?:
+                    [はがを][\s、]*確認済み(?:です)?
+                    | [はを][\s、]*確認し(?:ました|た)
+                    | [はが][\s、]*確認され(?:ました|た)
+                )\s*(?:[。！!]|\z)",
+            )
+            .expect("constant fact confirmation pattern")
+        })
+        .is_match(fact)
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {

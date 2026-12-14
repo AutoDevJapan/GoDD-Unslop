@@ -507,6 +507,36 @@ fn leading_action_keeps_requests_before_unconfirmed_receipts() {
 }
 
 #[test]
+fn leading_action_distinguishes_verified_facts_from_receipt_questions() {
+    let question = "夕方までに申込書を確認してもらえますか？";
+    for (report, expected) in [
+        ("という問い合わせがあった、という事実は確認済みです。", 0),
+        ("という問い合わせがあったという事実を確認しました。", 0),
+        ("という問い合わせがあった、という事実が確認されました。", 0),
+        (
+            "という問い合わせがあった、という事実は確認済みです。次はどなたに共有しますか？",
+            0,
+        ),
+        ("という問い合わせがあった、という事実は確認済みですか？", 1),
+        (
+            "という問い合わせがあった、という事実は確認済みではありません。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、という事実を確認したら共有します。",
+            1,
+        ),
+        ("という問い合わせがあった、という認識で合っていますか？", 1),
+        ("という問い合わせがあったのでは？念のため確認します。", 1),
+        ("という問い合わせがあったのでは ? 念のため確認します。", 1),
+        ("という問い合わせがあったのではじめに共有します。", 0),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{question}{report}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";
