@@ -888,6 +888,33 @@ fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
 }
 
 #[test]
+fn ordinary_rewrite_does_not_follow_a_reused_status_when_status_values_change() {
+    let original = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 完了 | 見積書を確認しました。<br>控えを保存しました。 |\n",
+        "| 対応済み | 発注書を送付しました。 |",
+    );
+    let kept = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 処理済み | 見積書を点検しました。<br>コピーを保管しました。 |\n",
+        "| 完了 | 発注書をお送りしました。 |",
+    );
+    let moved = kept
+        .replace("点検しました。<br>", "点検しました。")
+        .replace("発注書をお送りしました。", "発注書を<br>お送りしました。");
+    let request = json!({"text": original});
+
+    assert!(render_markdown(kept).contains("<td>処理済み</td><td>見積書を点検しました。<br>"));
+    assert!(render_markdown(&moved).contains("<td>完了</td><td>発注書を<br>"));
+    let retained = finish(&request, kept);
+    let displaced = finish(&request, &moved);
+    assert_eq!((retained.is_ok(), displaced.is_ok()), (true, false));
+    assert_eq!(retained.unwrap()["rewritten_text"], kept);
+}
+
+#[test]
 fn ordinary_rewrite_preserves_a_break_when_another_priority_is_paraphrased() {
     let original = concat!(
         "| 優先度 | 説明 |\n",

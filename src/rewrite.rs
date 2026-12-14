@@ -655,11 +655,17 @@ fn match_unchanged_mutable_columns(
     let mut pairs = Vec::new();
     for (column, heading) in header.cells.iter().enumerate() {
         if mutable_row_heading(heading) {
-            let unique = Correspondence::unique_pairs(
+            let unique: Vec<_> = Correspondence::unique_pairs(
                 row_labels(original, Some(column)),
                 row_labels(rewritten, Some(column)),
-            );
-            pairs.extend(unique.filter(|&(source, target)| {
+            )
+            .collect();
+            // A status can be reused by another row as work progresses. Use
+            // it to infer a reorder only if every status still has one match.
+            if heading == "状態" && unique.len() != original.len() {
+                continue;
+            }
+            pairs.extend(unique.into_iter().filter(|&(source, target)| {
                 matches.targets[source].is_none() && !matches.used[target]
             }));
         }
