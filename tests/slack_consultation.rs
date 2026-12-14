@@ -1,5 +1,6 @@
-use godd_unslop::rewrite::{prepare, run};
+use godd_unslop::rewrite::{finish, prepare, run};
 use pulldown_cmark::{Event, Parser, Tag, html};
+use regex::Regex;
 use serde_json::{Value, json};
 
 const COMPARISON: &str = concat!(
@@ -9,6 +10,24 @@ const COMPARISON: &str = concat!(
     "C案はダッシュボードで公開します。期間を絞り込めますが、開発に2週間かかります。",
     "来週から使いたいので、僕はB案がよいと思います。B案で進めてもいいですか？",
 );
+
+const ORIGINAL_WITH_HEADING: &str = concat!(
+    "経理の週次レポートをどこに保存するか、相談したいです。現状はメール添付から最新版を探しています。\n\n",
+    "## 比較\n\n",
+    "- A案は共有ドライブです。さっそく置けますが、閲覧権限の点検が必要です。\n",
+    "- B案は社内ポータルです。更新履歴を見られますが、登録に3日かかります。\n\n",
+    "来週から使いたいので、私はA案を勧めます。来週はA案で進めてもいいですか？",
+);
+
+fn slack_thread_request(text: &str) -> Value {
+    json!({
+        "text": text,
+        "context": {
+            "channel": "chat",
+            "situation": "Slackに載せる。親投稿とスレッド返信に分ける。"
+        }
+    })
+}
 
 #[test]
 fn rewrite_uses_the_skills_consultation_guidance() {
@@ -32,6 +51,8 @@ fn rewrite_uses_the_skills_consultation_guidance() {
         "分け方の指定がない相談",
         "元の投稿の形を保つ",
         "例文は構成の参考",
+        "見出しの行",
+        "前後の空行",
     ] {
         assert!(
             recipient.contains(rule),
@@ -43,15 +64,221 @@ fn rewrite_uses_the_skills_consultation_guidance() {
 }
 
 #[test]
+fn split_rewrite_keeps_the_original_heading_and_its_spacing_protected() {
+    let (_, details) = ORIGINAL_WITH_HEADING.split_once('。').unwrap();
+    let valid = format!(
+        "## 親投稿\n\n経理の週次レポートの保存先について相談です。\n\n## スレッド返信\n\n{details}"
+    );
+    let request = slack_thread_request(ORIGINAL_WITH_HEADING);
+    let output = finish(&request, &valid).unwrap();
+    assert_eq!(output["rewritten_text"], valid);
+
+    for rejected in [
+        valid.replace("\n## 比較\n", "\n### 比較\n"),
+        valid.replace("\n\n## 比較", "\n## 比較"),
+        valid.replace("## 比較\n\n", "## 比較\n"),
+        valid.replace("## 比較\n\n", ""),
+    ] {
+        assert_eq!(
+            finish(&request, &rejected).unwrap_err().to_string(),
+            "保護した表記・保持語が変わったため改稿を採用できません。",
+            "{rejected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the existing Codex subscription login"]
+fn slack_thread_preserves_an_existing_comparison_heading_in_the_reply() {
+    let result = run(&slack_thread_request(ORIGINAL_WITH_HEADING)).unwrap();
+    let text = result["rewritten_text"].as_str().unwrap();
+    let (parent, reply) = text.split_once("\n## スレッド返信\n").expect(text);
+    assert!(parent.starts_with("## 親投稿\n"), "{text}");
+    assert!(!parent.contains("## 比較"), "{text}");
+    assert!(reply.contains("\n\n## 比較\n\n- "), "{reply}");
+    eprintln!("{text}");
+}
+
+const EXAMPLE_OPTIONS: &str = concat!(
+    "- A案はメールにCSVを添付します。すぐに始められますが、更新のたびに手動で送ります。\n",
+    "- B案は共有フォルダーにCSVを置きます。各自で見られますが、閲覧権限の管理が必要です。\n",
+    "- C案はダッシュボードで公開します。期間を絞り込めますが、開発に2週間かかります。",
+);
+const EXAMPLE_DECISION: &str =
+    "来週から使いたいので、僕はB案がよいと思います。\nB案で進めてもいいですか？";
+
+#[test]
+fn comparison_checks_reject_inversions_and_an_unspecific_decision() {
+    assert_eq!(check_comparison(EXAMPLE_OPTIONS, EXAMPLE_DECISION), Ok(()));
+    for (before, after, expected) in [
+        ("各自で見られますが", "各自で見られず", "B案の長所"),
+        (
+            "各自で見られますが",
+            "各自で見られるわけではありませんが",
+            "B案の長所",
+        ),
+        ("すぐに始められます", "すぐには始められません", "A案の長所"),
+        ("手動で送ります", "手動で送る必要はありません", "A案の短所"),
+        ("管理が必要です", "管理は不要です", "B案の短所"),
+        ("期間を絞り込めますが", "期間を絞り込めず", "C案の長所"),
+        ("2週間かかります", "2週間もかかりません", "C案の短所"),
+    ] {
+        assert!(EXAMPLE_OPTIONS.contains(before), "{before}");
+        assert_eq!(
+            check_comparison(&EXAMPLE_OPTIONS.replace(before, after), EXAMPLE_DECISION),
+            Err(expected)
+        );
+    }
+    for (decision, expected) in [
+        (
+            "B案を来週から使います。何かありますか？",
+            "B案を選びたい理由",
+        ),
+        (
+            "来週から使いたいです。僕はB案がよいと思います。B案で進めてもいいですか？",
+            "B案を選びたい理由",
+        ),
+        (
+            "僕はB案がよいと思います。来週から使いたいので、先にA案も試します。B案で進めてもいいですか？",
+            "B案を選びたい理由",
+        ),
+        (
+            "来週から使いたいので、B案がよいとは思いません。B案で進めてもいいですか？",
+            "B案を選びたい理由",
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。何かありますか？",
+            "B案で進めてよいか",
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案について質問はありますか？",
+            "B案で進めてよいか",
+        ),
+        (
+            "来週から使いたいので、僕はB案を勧めます。B案で進めたいのですが、何かありますか？",
+            "B案で進めてよいか",
+        ),
+    ] {
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, decision),
+            Err(expected),
+            "{decision}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_accept_different_wording_for_the_same_points() {
+    let options = concat!(
+        "- A案はCSVを添付してメールで送ります。即日開始できる一方、更新のたびに手作業で送信が必要です。\n",
+        "- B案は共有フォルダにCSVを置きます。メンバーがそれぞれ確認でき、アクセス権の管理が要ります。\n",
+        "- C案はダッシュボードで公開します。期間で絞れますが、開発には2週間必要です。",
+    );
+    for decision in [
+        "B案を勧めます。来週から利用したいからです。\nこの案で進めてよいでしょうか。",
+        "来週には使い始めたいです。そのためB案を提案します。B案の採用でどうでしょうか？",
+    ] {
+        assert_eq!(check_comparison(options, decision), Ok(()), "{decision}");
+    }
+}
+
+// These assertions describe the facts in this fixture, not general rewrite validation.
+fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str> {
+    let (_, comparison) = comparison.split_once("A案").ok_or("A案")?;
+    let (a, comparison) = comparison.split_once("B案").ok_or("B案")?;
+    let (b, c) = comparison.split_once("C案").ok_or("C案")?;
+    for (option, method, name) in [
+        (a, "メール", "A案"),
+        (b, "共有フォルダ", "B案"),
+        (c, "ダッシュボード", "C案"),
+    ] {
+        if !option.contains(method) {
+            return Err(name);
+        }
+    }
+    // Require an affirmative predicate to end at a clause boundary.
+    // A matching verb stem also occurs in negatives such as 見られず.
+    let clause_end = r"(?:[。！？、\n]|$|が|一方|ものの|けれど)";
+    let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
+    for (text, pattern, meaning) in [
+        (
+            a,
+            r"(?:すぐ|即日)[^。\n]*(?:始められ|開始でき|利用でき)(?:る|ます)?",
+            "A案の長所",
+        ),
+        (
+            a,
+            r"(?:手動|手作業|手で)[^。\n]*(?:送(?:り|り直し)ます|送る必要が(?:ある|あります)|送る手間が(?:かかる|かかります)|送信が必要(?:です)?)",
+            "A案の短所",
+        ),
+        (
+            b,
+            r"(?:各自|自分で|それぞれ)[^。\n]*(?:見られ|閲覧でき|確認でき|アクセスでき)(?:る|ます)?",
+            "B案の長所",
+        ),
+        (
+            b,
+            r"(?:閲覧権限|アクセス権)[^。\n]*管理[^。\n]*(?:必要(?:です|になります)?|要ります|要る|欠かせません)",
+            "B案の短所",
+        ),
+        (
+            c,
+            r"期間[^。\n]*(?:絞り込め|絞れ|指定でき)(?:る|ます)?",
+            "C案の長所",
+        ),
+        (
+            c,
+            r"(?:2|２|二)週間[^。\n]*(?:かかる|かかります|必要(?:です)?|要します|要る)",
+            "C案の短所",
+        ),
+    ] {
+        if !matches(text, &format!("{pattern}{clause_end}")) {
+            return Err(meaning);
+        }
+    }
+
+    let next_week = r"来週[^。？！?]*(?:使い(?:始め)?たい|利用(?:し|を始め)たい|始めたい)";
+    let proposal = concat!(
+        r"B案(?:が(?:よい|良い|いい|よさそう|良さそう)",
+        r"|を(?:勧めます|勧めたい|すすめます|推します|推奨します|提案します|選びたい)",
+        r"|で進めたい|にしたい)(?:です|と思(?:う|います|っています)|と考えています)?",
+    );
+    // Accept the reason before the proposal or in the sentence explaining it.
+    let reason_first = format!(
+        r"{next_week}[^。？！?]*(?:ので|から|ため|。\s*そのため)[^。？！?]*{proposal}{clause_end}"
+    );
+    let proposal_first = format!(
+        r"{proposal}。\s*[^。？！?]*{next_week}[^。？！?]*(?:からです|ためです|が理由です){clause_end}"
+    );
+    if !matches(decision, &reason_first) && !matches(decision, &proposal_first) {
+        return Err("B案を選びたい理由");
+    }
+    let decision = decision.trim();
+    let question = decision
+        .trim_end_matches(['。', '？', '?'])
+        .rsplit(['。', '？', '?'])
+        .next()
+        .unwrap()
+        .trim();
+    if !(decision.ends_with(['？', '?']) || question.ends_with('か'))
+        || !matches(
+            question,
+            concat!(
+                r"(?:B案|この案|共有フォルダー?)(?:で|を|に|の採用)[^。？！?]*",
+                r"(?:よい|よろしい|良い|いい|大丈夫|問題(?:は|が)?(?:ない|ありません)|いかが",
+                r"|どうでしょう|どうですか|賛成|進めますか|採用しますか|選びますか)",
+            ),
+        )
+    {
+        return Err("B案で進めてよいか");
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "uses the existing Codex subscription login"]
 fn slack_thread_keeps_the_tradeoffs_for_every_option_and_the_question() {
-    let request = json!({
-        "text": COMPARISON,
-        "context": {
-            "channel": "chat",
-            "situation": "Slackに載せる。親投稿とスレッド返信に分ける。"
-        }
-    });
+    let request = slack_thread_request(COMPARISON);
     let result = run(&request).unwrap();
     let text = result["rewritten_text"]
         .as_str()
@@ -77,27 +304,11 @@ fn slack_thread_keeps_the_tradeoffs_for_every_option_and_the_question() {
     let background = &reply[..list.start];
     let comparison = &reply[list.clone()];
     let decision = &reply[list.end..];
-    let (_, comparison) = comparison.split_once("A案").expect(&text);
-    let (a, comparison) = comparison.split_once("B案").expect(&text);
-    let (b, c) = comparison.split_once("C案").expect(&text);
     assert!(
         background.contains("担当者") && background.ends_with("\n\n"),
         "{reply}"
     );
-    for (option, details) in [
-        (a, ["メール", "すぐ", "手動"]),
-        (b, ["共有フォルダ", "各自", "閲覧権限"]),
-        (c, ["ダッシュボード", "期間", "2週間"]),
-    ] {
-        for detail in details {
-            assert!(option.contains(detail), "missing {detail}: {option}");
-        }
-    }
-    assert!(
-        decision.contains("B案") && decision.contains("来週"),
-        "{reply}"
-    );
-    assert!(decision.contains(['？', '?']), "{reply}");
+    assert_eq!(check_comparison(comparison, decision), Ok(()), "{reply}");
 
     let mut rendered = String::new();
     html::push_html(&mut rendered, Parser::new(&text));
