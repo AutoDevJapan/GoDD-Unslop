@@ -660,6 +660,59 @@ fn reply_rewrite_can_omit_a_table_before_one_with_a_cell_break() {
 }
 
 #[test]
+fn reply_rewrite_keeps_a_cell_break_when_an_unrelated_row_is_omitted() {
+    let original =
+        RESERVATION_TABLE.replace("| 受付 |", "| 備考 | 混雑する場合があります。 |\n| 受付 |");
+    let request = json!({"text": original, "question": "予約の受付や変更をするとどうなりますか？"});
+
+    let result = finish(&request, RESERVATION_TABLE).unwrap();
+    let html = render_markdown(result["rewritten_text"].as_str().unwrap());
+    assert!(html.contains("<td>受付番号を表示します。<br>確認メールも送信します。</td>"));
+    assert!(!html.contains("備考"));
+    let edited = RESERVATION_TABLE.replace("受付番号を表示します。", "受付番号が表示されます。");
+    assert_eq!(finish(&request, &edited).unwrap()["rewritten_text"], edited);
+}
+
+#[test]
+fn reply_rewrite_rejects_moving_a_break_when_rows_are_reordered() {
+    let (head_and_receipt, change) = RESERVATION_TABLE.rsplit_once('\n').unwrap();
+    let (head, receipt) = head_and_receipt.rsplit_once('\n').unwrap();
+    let reordered_with_moved_break = format!(
+        "{head}\n{}\n{}",
+        change.replace("更新します。通知も", "更新します。<br>通知も"),
+        receipt.replace("<br>", "")
+    );
+    let request = json!({
+        "text": RESERVATION_TABLE,
+        "question": "予約の受付や変更をするとどうなりますか？",
+    });
+    let html = render_markdown(&reordered_with_moved_break);
+    assert!(html.contains("<td>予約内容を更新します。<br>通知も送信します。</td>"));
+    assert!(finish(&request, &reordered_with_moved_break).is_err());
+    let reordered_with_kept_break = format!("{head}\n{change}\n{receipt}");
+    assert_eq!(
+        finish(&request, &reordered_with_kept_break).unwrap()["rewritten_text"],
+        reordered_with_kept_break
+    );
+    let with_additional_break =
+        reordered_with_kept_break.replace("更新します。通知も", "更新します。<br>通知も");
+    assert!(finish(&request, &with_additional_break).is_ok());
+
+    let duplicate_labels = RESERVATION_TABLE.replace("| 変更 |", "| 受付 |");
+    let with_unrelated_row = duplicate_labels.replace(
+        "| 受付 | 受付番号",
+        "| 備考 | 混雑する場合があります。 |\n| 受付 | 受付番号",
+    );
+    let request = json!({
+        "text": with_unrelated_row,
+        "question": "予約の受付や変更をするとどうなりますか？",
+    });
+    assert!(finish(&request, &duplicate_labels).is_ok());
+    let moved_between_duplicate_labels = reordered_with_moved_break.replace("| 変更 |", "| 受付 |");
+    assert!(finish(&request, &moved_between_duplicate_labels).is_err());
+}
+
+#[test]
 fn table_cell_breaks_do_not_relax_protection_of_other_markdown() {
     for (original, revised) in [
         (
@@ -800,6 +853,33 @@ fn changing_a_prose_hard_break_keeps_protected_source() {
         "preserve": [format!("{SAVE_FAILURE_IMPACT}\\\n")],
     });
     assert!(finish(&request, &revised).is_err());
+}
+
+#[test]
+fn rewrite_keeps_inline_markdown_after_a_hard_break() {
+    let mut incorrectly_accepted = Vec::new();
+    for (literal, rendered) in [
+        ("[手順](/guide)", "<a href=\"/guide\">手順</a>"),
+        ("`再試行`", "<code>再試行</code>"),
+    ] {
+        for hard_break in ["\\\n", "  \n"] {
+            let original = format!("手続きが必要です。{hard_break}{literal}を確認してください。");
+            let request = json!({"text": original});
+            for separator in [hard_break, "\n\n"] {
+                let accepted =
+                    format!("手続きが必要です。{separator}{literal}を確認してください。");
+                let escaped =
+                    format!("手続きが必要です。{separator}\\{literal}を確認してください。");
+                assert!(render_markdown(&accepted).contains(rendered));
+                assert!(!render_markdown(&escaped).contains(rendered));
+                assert!(finish(&request, &accepted).is_ok());
+                if finish(&request, &escaped).is_ok() {
+                    incorrectly_accepted.push(escaped);
+                }
+            }
+        }
+    }
+    assert!(incorrectly_accepted.is_empty(), "{incorrectly_accepted:?}");
 }
 
 #[test]

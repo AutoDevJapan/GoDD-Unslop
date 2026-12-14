@@ -92,9 +92,35 @@ pub fn prepare(input: &Value) -> Result<String, Error> {
 #[derive(Default)]
 struct EditableBreaks<'a> {
     ranges: Vec<Range<usize>>,
-    table_count: usize,
-    table_cells: BTreeMap<(usize, usize, usize), usize>,
+    cells: Vec<TableCell<'a>>,
+    table_headers: BTreeMap<&'a str, usize>,
+    row_labels: BTreeMap<(&'a str, &'a str), usize>,
+    inline_literals: BTreeMap<(LiteralKind, &'a str), usize>,
     other_html: Vec<&'a str>,
+}
+
+struct TableCell<'a> {
+    position: (usize, usize, usize),
+    header: &'a str,
+    row_label: &'a str,
+    row_source: &'a str,
+    count: usize,
+}
+
+impl<'a> TableCell<'a> {
+    fn identity(&self) -> (&'a str, Option<&'a str>, usize) {
+        let row_label = (self.position.1 > 1).then_some(self.row_label);
+        (self.header, row_label, self.position.2)
+    }
+}
+
+impl EditableBreaks<'_> {
+    fn identifies_row(&self, cell: &TableCell<'_>) -> bool {
+        self.table_headers.get(cell.header) == Some(&1)
+            && (cell.position.1 == 1
+                || (!cell.row_label.is_empty()
+                    && self.row_labels.get(&(cell.header, cell.row_label)) == Some(&1)))
+    }
 }
 
 fn overlaps(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
@@ -111,17 +137,28 @@ fn editable_breaks(text: &str) -> EditableBreaks<'_> {
     for (event, range) in crate::parser(text).into_offset_iter() {
         update_break_exclusion(&event, &mut excluded);
         let range = range.start + prefix..range.end + prefix;
-        match event {
-            Event::HardBreak if excluded == 0 => commonmark_breaks.push(range),
+        let kind = match event {
+            Event::HardBreak if excluded == 0 => {
+                commonmark_breaks.push(range);
+                continue;
+            }
             Event::InlineHtml(_) | Event::Html(_) => {
                 let source = &text[range.clone()];
                 if excluded == 0 && matches!(event, Event::InlineHtml(_)) && source == "<br>" {
                     commonmark_breaks.push(range.clone());
                 }
                 html.push((range, source));
+                continue;
             }
-            _ => {}
-        }
+            Event::Start(Tag::Link { .. }) => LiteralKind::Link,
+            Event::Start(Tag::Image { .. }) => LiteralKind::Image,
+            Event::Code(_) => LiteralKind::Code,
+            _ => continue,
+        };
+        *breaks
+            .inline_literals
+            .entry((kind, &text[range]))
+            .or_default() += 1;
     }
 
     if !commonmark_breaks.is_empty() {
@@ -144,17 +181,20 @@ fn update_break_exclusion(event: &Event<'_>, excluded: &mut usize) {
     }
 }
 
-fn collect_editable_breaks(
-    text: &str,
+fn collect_editable_breaks<'a>(
+    text: &'a str,
     prefix: usize,
     commonmark_breaks: &[Range<usize>],
-    breaks: &mut EditableBreaks<'_>,
+    breaks: &mut EditableBreaks<'a>,
 ) {
     let (prose, _, _, _) = crate::prose_ranges_with_headings(text, true);
     let prose_quotes = crate::quote_ranges(text, &prose);
     let answer_quotes =
         crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs);
-    let (mut row, mut column) = (0, 0);
+    let (mut table, mut row, mut column) = (0, 0, 0);
+    let mut header = "";
+    let mut row_label = "";
+    let mut row_source = "";
     let mut excluded = 0;
     let mut in_cell = false;
     let mut in_paragraph = false;
@@ -167,17 +207,31 @@ fn collect_editable_breaks(
         let range = range.start + prefix..range.end + prefix;
         match event {
             Event::Start(Tag::Table(_)) => {
-                breaks.table_count += 1;
+                table += 1;
                 row = 0;
             }
-            Event::Start(Tag::TableHead | Tag::TableRow) => {
+            Event::Start(Tag::TableHead) => {
                 row += 1;
                 column = 0;
+                header = text[range.clone()].trim();
+                *breaks.table_headers.entry(header).or_default() += 1;
+                row_label = "";
+                row_source = header;
+            }
+            Event::Start(Tag::TableRow) => {
+                row += 1;
+                column = 0;
+                row_label = "";
+                row_source = text[range].trim();
             }
             Event::Start(Tag::TableCell | Tag::Paragraph) => {
                 in_cell = matches!(event, Event::Start(Tag::TableCell));
                 in_paragraph = !in_cell;
                 column += usize::from(in_cell);
+                if in_cell && row > 1 && column == 1 {
+                    row_label = text[range.clone()].trim();
+                    *breaks.row_labels.entry((header, row_label)).or_default() += 1;
+                }
                 first_break = breaks.ranges.len();
                 has_other_html = false;
             }
@@ -189,9 +243,13 @@ fn collect_editable_breaks(
                 }
                 let count = breaks.ranges.len() - first_break;
                 if in_cell && count > 0 {
-                    breaks
-                        .table_cells
-                        .insert((breaks.table_count, row, column), count);
+                    breaks.cells.push(TableCell {
+                        position: (table, row, column),
+                        header,
+                        row_label,
+                        row_source,
+                        count,
+                    });
                 }
                 in_cell = false;
                 in_paragraph = false;
@@ -370,6 +428,50 @@ fn protected_in_answer<'a>(
     (out, code_text)
 }
 
+fn keeps_table_cell_breaks(
+    before: &EditableBreaks<'_>,
+    after: &EditableBreaks<'_>,
+    answer: bool,
+) -> bool {
+    if !answer {
+        let by_position: BTreeMap<_, _> = after
+            .cells
+            .iter()
+            .map(|cell| (cell.position, cell))
+            .collect();
+        return before.cells.iter().all(|cell| {
+            by_position
+                .get(&cell.position)
+                .is_some_and(|after| after.count >= cell.count)
+        });
+    }
+    let by_identity: BTreeMap<_, _> = after
+        .cells
+        .iter()
+        .filter(|cell| after.identifies_row(cell))
+        .map(|cell| (cell.identity(), cell))
+        .collect();
+    let mut rows_by_source = BTreeMap::new();
+    for cell in &after.cells {
+        let key = (cell.identity(), cell.row_source, cell.count);
+        *rows_by_source.entry(key).or_insert(0usize) += 1;
+    }
+    before.cells.iter().all(|cell| {
+        if before.identifies_row(cell) && after.identifies_row(cell) {
+            return by_identity
+                .get(&cell.identity())
+                .is_some_and(|after| after.count >= cell.count);
+        }
+        // For ambiguous labels, require the exact source of each retained row.
+        let key = (cell.identity(), cell.row_source, cell.count);
+        let Some(matches) = rows_by_source.get_mut(&key).filter(|matches| **matches > 0) else {
+            return false;
+        };
+        *matches -= 1;
+        true
+    })
+}
+
 fn preserve_answer_literals<'a>(
     original: &str,
     rewritten: &'a str,
@@ -423,23 +525,11 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
     let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
     let before = editable_breaks(original);
     let after = editable_breaks(rewritten);
-    // A question-scoped rewrite may omit unrelated tables, shifting cell positions.
-    let compare_cells = !answer || before.table_count == after.table_count;
-    let preserved_table_breaks = if compare_cells {
-        before
-            .table_cells
-            .iter()
-            .all(|(cell, count)| after.table_cells.get(cell).unwrap_or(&0) >= count)
-    } else {
-        after.table_cells.values().sum::<usize>() >= before.table_cells.values().sum::<usize>()
-    };
-    if !preserved_table_breaks {
+    if !keeps_table_cell_breaks(&before, &after, answer) {
         return Err(Error(protected_error));
     }
     // Apply the break rule only when the other HTML matches.
-    let (original_breaks, rewritten_breaks) = if before.other_html == after.other_html
-        && (compare_cells || before.table_cells.is_empty())
-    {
+    let (original_breaks, rewritten_breaks) = if before.other_html == after.other_html {
         (before.ranges.as_slice(), after.ranges.as_slice())
     } else {
         (&[][..], &[][..])
@@ -455,11 +545,18 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
         rewritten
     };
     let count_changed = |s: &str| original.matches(s).count() != rewritten.matches(s).count();
+    // A literal next to a break can still occur verbatim after being escaped.
+    let inline_role_changed = (!before.ranges.is_empty() || !after.ranges.is_empty())
+        && before
+            .inline_literals
+            .iter()
+            .any(|(literal, count)| after.inline_literals.get(literal) != Some(count));
     let protected_changed = !answer
-        && protected(original, original_breaks).iter().any(|s| {
-            protected_count(original, s, original_breaks)
-                != protected_count(rewritten, s, rewritten_breaks)
-        });
+        && (inline_role_changed
+            || protected(original, original_breaks).iter().any(|s| {
+                protected_count(original, s, original_breaks)
+                    != protected_count(rewritten, s, rewritten_breaks)
+            }));
     let kept_word_changed = input
         .get("preserve")
         .and_then(Value::as_array)
