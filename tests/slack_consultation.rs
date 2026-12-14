@@ -180,6 +180,15 @@ fn comparison_checks_reject_a_requirement_negated_after_a_comma() {
 }
 
 #[test]
+fn comparison_checks_accept_rephrased_permission_requirement() {
+    let options = EXAMPLE_OPTIONS.replace(
+        "閲覧権限の管理が必要です。",
+        "閲覧権限を管理する必要があります。",
+    );
+    assert_eq!(check_comparison(&options, EXAMPLE_DECISION), Ok(()));
+}
+
+#[test]
 fn comparison_checks_distinguish_approval_from_availability() {
     for question in [
         "B案で都合のいい曜日はいつですか？",
@@ -189,6 +198,36 @@ fn comparison_checks_distinguish_approval_from_availability() {
         assert_eq!(
             check_comparison(EXAMPLE_OPTIONS, &decision),
             Err("B案で進めてよいか"),
+            "{question}"
+        );
+    }
+}
+
+#[test]
+fn comparison_checks_accept_approval_after_stating_the_plan() {
+    let decision = EXAMPLE_DECISION.replace(
+        "B案で進めてもいいですか？",
+        "B案で進めようと思いますが、よろしいでしょうか？",
+    );
+    assert_eq!(check_comparison(EXAMPLE_OPTIONS, &decision), Ok(()));
+}
+
+#[test]
+fn comparison_checks_resolve_this_plan_after_a_switch() {
+    for (question, expected) in [
+        (
+            "今回はB案からA案に切り替え、この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "今回はA案からB案に切り替え、この案で進めてよいですか？",
+            Ok(()),
+        ),
+    ] {
+        let decision = EXAMPLE_DECISION.replace("B案で進めてもいいですか？", question);
+        assert_eq!(
+            check_comparison(EXAMPLE_OPTIONS, &decision),
+            expected,
             "{question}"
         );
     }
@@ -282,7 +321,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let permission_required = format!(
         concat!(
             r"(?:閲覧権限|アクセス権)(?:の管理[がは]?|を管理する)[ \t]*",
-            r"(?:必要{end}|(?:必要です|必要になります|要ります|要る|欠かせません)",
+            r"(?:必要{end}|(?:必要(?:です|になります|があります)|要ります|要る|欠かせません)",
             r"(?:{end}|が|一方|ものの|けれど))",
         ),
         end = sentence_end,
@@ -311,25 +350,34 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     if !matches(decision, &reason_first) && !matches(decision, &proposal_first) {
         return Err("B案を選びたい理由");
     }
+    let approval_error = "B案で進めてよいか";
     let decision = decision.trim();
-    let question = decision
-        .trim_end_matches(['。', '？', '?'])
-        .rsplit(['。', '？', '?'])
-        .next()
-        .unwrap()
-        .trim();
+    let closing = decision.trim_end_matches(['。', '？', '?']).trim_end();
+    if !(decision.ends_with(['？', '?']) || closing.ends_with('か')) {
+        return Err(approval_error);
+    }
     let approval = concat!(
-        r"(?:B案|この案|共有フォルダー?)",
-        r"(?:(?:で(?:進めて(?:も)?)?|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
+        r"(?<plan>B案|この案|共有フォルダー?)",
+        r"(?:(?:で|で進め(?:て(?:も)?|ようと思いますが[、\s]*)",
+        r"|を(?:採用して|選んで)(?:も)?|にして(?:も)?)",
         r"(?:よい|良い|いい|よろしい|大丈夫|問題(?:は|が)?(?:ない|ありません))",
         r"(?:ですか|でしょうか|か)?",
         r"|(?:で(?:進めるのは)?|の採用で)(?:どうですか|どうでしょうか?|いかが(?:でしょうか)?)",
         r"|(?:で進め|を採用し|を選び)ますか|に賛成ですか)$",
     );
-    if !(decision.ends_with(['？', '?']) || question.ends_with('か'))
-        || !matches(question, approval)
-    {
-        return Err("B案で進めてよいか");
+    let plan = Regex::new(approval)
+        .unwrap()
+        .captures(closing)
+        .and_then(|captures| captures.name("plan"))
+        .ok_or(approval_error)?;
+    // In this fixture, この案 refers to the most recently named option.
+    if plan.as_str() == "この案" {
+        let (_, after_b) = closing[..plan.start()]
+            .rsplit_once("B案")
+            .ok_or(approval_error)?;
+        if after_b.contains("A案") || after_b.contains("C案") {
+            return Err(approval_error);
+        }
     }
     Ok(())
 }
