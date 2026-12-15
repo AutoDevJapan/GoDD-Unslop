@@ -485,10 +485,33 @@ fn table_has_breaks(table: Table<'_>) -> bool {
     table.iter().any(|row| !row.cell_breaks.is_empty())
 }
 
+fn answer_identifier_columns(header: &TableRow<'_>) -> impl Iterator<Item = usize> {
+    ["受付番号", "経路", "対象"]
+        .into_iter()
+        .filter_map(move |heading| unique_column(header, heading))
+}
+
+fn table_has_protection(table: Table<'_>, answer: bool) -> bool {
+    table_has_breaks(table) || (answer && answer_identifier_columns(&table[0]).next().is_some())
+}
+
 impl Section<'_> {
+    fn has_tables(&self) -> bool {
+        !self.tables.is_empty() || self.children.iter().any(Self::has_tables)
+    }
+
     fn has_breaks(&self) -> bool {
-        self.tables.iter().any(|table| table_has_breaks(table))
-            || self.children.iter().any(Self::has_breaks)
+        self.has_protected_tables(false)
+    }
+
+    fn has_protected_tables(&self, answer: bool) -> bool {
+        self.tables
+            .iter()
+            .any(|table| table_has_protection(table, answer))
+            || self
+                .children
+                .iter()
+                .any(|section| section.has_protected_tables(answer))
     }
 }
 
@@ -974,17 +997,29 @@ fn match_explicit_row_columns(
         })
 }
 
+fn answer_key_columns(header: &TableRow<'_>) -> Vec<usize> {
+    let mut columns = vec![0];
+    columns.extend(answer_identifier_columns(header).filter(|&column| column != 0));
+    columns
+}
+
+fn answer_row_key<'a>(row: &'a TableRow<'a>, columns: &[usize]) -> Vec<&'a str> {
+    columns
+        .iter()
+        .map(|&column| row.cells.get(column).map_or("", Cow::as_ref))
+        .collect()
+}
+
 fn answer_rows_by_key<'a>(
     rows: &'a [TableRow<'a>],
     columns: &[usize],
 ) -> BTreeMap<Vec<&'a str>, Vec<&'a TableRow<'a>>> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for row in rows {
-        let key = columns
-            .iter()
-            .map(|&column| row.cells.get(column).map_or("", Cow::as_ref))
-            .collect();
-        groups.entry(key).or_default().push(row);
+        groups
+            .entry(answer_row_key(row, columns))
+            .or_default()
+            .push(row);
     }
     groups
 }
@@ -997,13 +1032,7 @@ fn keeps_answer_rows(
     let header = &original[0];
     // An answer retains the first column and the complete set of explicit
     // identifiers on each selected row. A value shared by several rows is valid.
-    let mut columns = vec![0];
-    columns.extend(
-        ["受付番号", "経路", "対象"]
-            .into_iter()
-            .filter_map(|heading| unique_column(header, heading))
-            .filter(|&column| column != 0),
-    );
+    let columns = answer_key_columns(header);
     let mut original = answer_rows_by_key(&original[1..], &columns);
     for (key, retained) in answer_rows_by_key(&rewritten[1..], &columns) {
         let Some(source) = original.remove(&key) else {
@@ -1049,12 +1078,37 @@ struct TableBreakCheck {
     omitted_breaks: Vec<Range<usize>>,
 }
 
+impl TableBreakCheck {
+    fn omit_table(&mut self, table: Table<'_>) -> bool {
+        if !self.answer {
+            return !table_has_breaks(table);
+        }
+        self.omitted_breaks.extend(
+            table
+                .iter()
+                .flat_map(|row| row.break_ranges.iter().cloned()),
+        );
+        true
+    }
+
+    fn omit_section(&mut self, section: &Section<'_>) -> bool {
+        if !self.answer {
+            return !section.has_breaks();
+        }
+        section.tables.iter().all(|table| self.omit_table(table))
+            && section
+                .children
+                .iter()
+                .all(|child| self.omit_section(child))
+    }
+}
+
 fn keeps_table_breaks(
     original: Table<'_>,
     rewritten: Table<'_>,
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !table_has_breaks(original) {
+    if !table_has_protection(original, check.answer) {
         return true;
     }
     let header = &original[0];
@@ -1093,13 +1147,21 @@ fn keeps_table_breaks(
 enum TableCue<'a> {
     Header(RowCells<'a>),
     Row(RowCells<'a>),
+    AnswerKey(RowCells<'a>, Vec<&'a str>),
     Cell(usize, &'a str),
 }
 
-fn table_cues(table: Table<'_>) -> Vec<TableCue<'_>> {
-    let mut cues = vec![TableCue::Header(table[0].cells.as_slice())];
+fn table_cues(table: Table<'_>, answer: bool) -> Vec<TableCue<'_>> {
+    let header = &table[0];
+    let headers = header.cells.as_slice();
+    let key_columns = (answer && answer_identifier_columns(header).next().is_some())
+        .then(|| answer_key_columns(header));
+    let mut cues = vec![TableCue::Header(headers)];
     for row in &table[1..] {
         cues.push(TableCue::Row(row.cells.as_slice()));
+        if let Some(columns) = &key_columns {
+            cues.push(TableCue::AnswerKey(headers, answer_row_key(row, columns)));
+        }
         cues.extend(row.cells.iter().enumerate().filter_map(|(column, text)| {
             (!text.is_empty()).then_some(TableCue::Cell(column, text.as_ref()))
         }));
@@ -1114,14 +1176,18 @@ fn keeps_table_group_breaks(
     rewritten: &[Table<'_>],
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !original.iter().copied().any(table_has_breaks) {
+    if !original
+        .iter()
+        .any(|&table| table_has_protection(table, check.answer))
+    {
         return true;
     }
     match (original, rewritten) {
-        (_, []) => return false,
+        (_, []) => return original.iter().all(|&table| check.omit_table(table)),
         ([table], [candidate]) => return keeps_table_breaks(table, candidate, check),
         _ => {}
     }
+    let answer = check.answer;
     let mut matches = Correspondence::new(original.len(), rewritten.len());
     if !matches.match_unique(
         original
@@ -1133,25 +1199,32 @@ fn keeps_table_group_breaks(
             .enumerate()
             .map(|(index, table)| (table_cells(table), index)),
     ) || !matches.match_unique(
-        original
-            .iter()
-            .enumerate()
-            .flat_map(|(index, table)| table_cues(table).into_iter().map(move |cue| (cue, index))),
-        rewritten
-            .iter()
-            .enumerate()
-            .flat_map(|(index, table)| table_cues(table).into_iter().map(move |cue| (cue, index))),
+        original.iter().enumerate().flat_map(|(index, table)| {
+            table_cues(table, answer)
+                .into_iter()
+                .map(move |cue| (cue, index))
+        }),
+        rewritten.iter().enumerate().flat_map(|(index, table)| {
+            table_cues(table, answer)
+                .into_iter()
+                .map(move |cue| (cue, index))
+        }),
     ) {
         return false;
     }
 
-    // A stable table slot is available when the surrounding layout is retained.
-    // For an omission, only content-identified tables can supply an old break.
+    // A retained table must remain distinguishable when another table is omitted.
     matches.match_remaining_in_same_structure();
-    original.iter().zip(matches.targets).all(|(table, target)| {
-        !table_has_breaks(table)
-            || target.is_some_and(|target| keeps_table_breaks(table, rewritten[target], check))
-    })
+    if answer && matches.used.iter().any(|&used| !used) {
+        return false;
+    }
+    original
+        .iter()
+        .zip(matches.targets)
+        .all(|(&table, target)| match target {
+            Some(target) => keeps_table_breaks(table, rewritten[target], check),
+            None => check.omit_table(table),
+        })
 }
 
 fn tables_by_header<'a>(tables: Vec<Table<'a>>) -> BTreeMap<RowCells<'a>, Vec<Table<'a>>> {
@@ -1179,10 +1252,8 @@ fn keeps_tables_in_section(
     tables_by_header(original)
         .into_iter()
         .all(|(header, tables)| {
-            !tables.iter().copied().any(table_has_breaks)
-                || rewritten
-                    .remove(header)
-                    .is_some_and(|candidates| keeps_table_group_breaks(&tables, &candidates, check))
+            let candidates = rewritten.remove(header).unwrap_or_default();
+            keeps_table_group_breaks(&tables, &candidates, check)
         })
 }
 
@@ -1192,24 +1263,29 @@ fn collect_section_cues<'a>(
     section: &'a Section<'a>,
     path: &mut Vec<Heading<'a>>,
     cues: &mut Vec<SectionCue<'a>>,
+    answer: bool,
 ) {
     for table in &section.tables {
-        cues.extend(table_cues(table).into_iter().map(|cue| (path.clone(), cue)));
+        cues.extend(
+            table_cues(table, answer)
+                .into_iter()
+                .map(|cue| (path.clone(), cue)),
+        );
     }
     for child in &section.children {
         if let Some(heading) = child.heading {
             path.push(heading);
-            collect_section_cues(child, path, cues);
+            collect_section_cues(child, path, cues, answer);
             path.pop();
         }
     }
 }
 
-fn section_cues<'a>(sections: &[&'a Section<'a>]) -> Vec<(SectionCue<'a>, usize)> {
+fn section_cues<'a>(sections: &[&'a Section<'a>], answer: bool) -> Vec<(SectionCue<'a>, usize)> {
     let mut cues = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         let mut section_cues = Vec::new();
-        collect_section_cues(section, &mut Vec::new(), &mut section_cues);
+        collect_section_cues(section, &mut Vec::new(), &mut section_cues, answer);
         section_cues.sort_unstable();
         section_cues.dedup();
         cues.extend(section_cues.into_iter().map(|cue| (cue, index)));
@@ -1222,23 +1298,36 @@ fn keeps_section_group_breaks(
     rewritten: &[&Section<'_>],
     check: &mut TableBreakCheck,
 ) -> bool {
-    if let ([section], [candidate]) = (original, rewritten) {
-        return keeps_section_breaks(section, candidate, check);
+    match (original, rewritten) {
+        (_, []) => return original.iter().all(|section| check.omit_section(section)),
+        ([section], [candidate]) => return keeps_section_breaks(section, candidate, check),
+        _ => {}
     }
-    // Equal headings can still belong to different sections. When one of them
-    // is omitted, only a unique content match can identify the retained section.
+    // Equal headings can still belong to different sections. Match retained
+    // tables using their content at the same path under the heading.
+    let answer = check.answer;
     let mut matches = Correspondence::new(original.len(), rewritten.len());
-    if !matches.match_unique(section_cues(original), section_cues(rewritten)) {
+    if !matches.match_unique(
+        section_cues(original, answer),
+        section_cues(rewritten, answer),
+    ) {
         return false;
     }
     matches.match_remaining_in_same_structure();
+    if check.answer
+        && rewritten
+            .iter()
+            .zip(&matches.used)
+            .any(|(section, &used)| !used && section.has_tables())
+    {
+        return false;
+    }
     original
         .iter()
         .zip(matches.targets)
-        .all(|(section, target)| {
-            !section.has_breaks()
-                || target
-                    .is_some_and(|target| keeps_section_breaks(section, rewritten[target], check))
+        .all(|(section, target)| match target {
+            Some(target) => keeps_section_breaks(section, rewritten[target], check),
+            None => check.omit_section(section),
         })
 }
 
@@ -1257,7 +1346,7 @@ fn keeps_section_breaks(
     rewritten: &Section<'_>,
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !original.has_breaks() {
+    if !original.has_protected_tables(check.answer) {
         return true;
     }
     if !keeps_tables_in_section(original, rewritten, check) {
@@ -1267,10 +1356,14 @@ fn keeps_section_breaks(
     children_by_heading(&original.children)
         .into_iter()
         .all(|(heading, sections)| {
-            sections.iter().all(|section| !section.has_breaks())
-                || rewritten.remove(&heading).is_some_and(|candidates| {
-                    keeps_section_group_breaks(&sections, &candidates, check)
-                })
+            if sections
+                .iter()
+                .all(|section| !section.has_protected_tables(check.answer))
+            {
+                return true;
+            }
+            let candidates = rewritten.remove(&heading).unwrap_or_default();
+            keeps_section_group_breaks(&sections, &candidates, check)
         })
 }
 
@@ -1325,8 +1418,11 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
     }
     let answer = input.get("question").is_some();
     let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
-    let before = editable_breaks(original, false);
-    let after = editable_breaks(rewritten, answer && before.document.has_breaks());
+    let before = editable_breaks(original, answer);
+    let after = editable_breaks(
+        rewritten,
+        answer && before.document.has_protected_tables(true),
+    );
     let mut check = TableBreakCheck {
         answer,
         ..TableBreakCheck::default()

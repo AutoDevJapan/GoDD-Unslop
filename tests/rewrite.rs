@@ -660,6 +660,72 @@ fn reply_rewrite_can_omit_a_table_before_one_with_a_cell_break() {
 }
 
 #[test]
+fn reply_rewrite_can_omit_an_unrelated_table_that_has_a_break() {
+    let archive = concat!(
+        "| 保管先 | 備考 |\n",
+        "| --- | --- |\n",
+        "| 書庫 | 控えを保管します。<br />紛失時は照会します。 |",
+    );
+    for (original, answer) in [
+        (
+            format!("{archive}\n\n{RESERVATION_TABLE}"),
+            RESERVATION_TABLE.to_owned(),
+        ),
+        (
+            format!("## 保管\n\n{archive}\n\n## 受付\n\n{RESERVATION_TABLE}"),
+            format!("## 受付\n\n{RESERVATION_TABLE}"),
+        ),
+    ] {
+        let request = json!({"text": original, "question": "予約の受付結果は何ですか？"});
+        assert_eq!(finish(&request, &answer).unwrap()["rewritten_text"], answer);
+        assert!(finish(&request, &answer.replace("<br>", "")).is_err());
+        assert!(finish(&json!({"text": original}), &answer).is_err());
+    }
+
+    let prose = "受付番号は101です。";
+    let original = format!("{prose}\n\n{archive}");
+    let request = json!({"text": original, "question": "受付番号は何ですか？"});
+    assert_eq!(finish(&request, prose).unwrap()["rewritten_text"], prose);
+}
+
+#[test]
+fn reply_rewrite_can_omit_a_table_with_partially_shared_identifiers() {
+    let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
+    let online = format!(
+        "{header}\n| 101 | オンライン | 見積書 | 見積書を確認しました。<br />控えを保管しました。 |"
+    );
+    let counter = format!(
+        "{header}\n| 101 | 窓口 | 見積書 | 書類を手渡しました。<br>控えを受け取りました。 |\n\
+         | 102 | オンライン | 発注書 | 発注書を送りました。 |"
+    );
+    for prefix in ["", "## 補足\n\n"] {
+        let original = format!("{prefix}{counter}\n\n{prefix}{online}");
+        let kept = format!(
+            "{prefix}{}",
+            online.replace("控えを保管しました。", "写しを残しました。")
+        );
+        let request = json!({"text": original, "question": "オンライン受付101の対象は何ですか？"});
+        assert!(render_markdown(&kept).contains("<td>101</td><td>オンライン</td><td>見積書</td>"));
+        assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
+        assert!(finish(&request, &kept.replace("| 見積書 |", "| 発注書 |")).is_err());
+        assert!(finish(&request, &kept.replace("<br />", "")).is_err());
+    }
+}
+
+#[test]
+fn reply_rewrite_can_add_a_plain_break_after_omitting_an_unrelated_table() {
+    let archive =
+        "| 保管先 | 備考 |\n| --- | --- |\n| 書庫 | 控えを保管します。<br>紛失時は照会します。 |";
+    let table = RESERVATION_TABLE.replace("<br>", "");
+    let original = format!("{archive}\n\n{table}");
+    let request = json!({"text": original, "question": "予約の受付結果は何ですか？"});
+    assert_eq!(
+        finish(&request, RESERVATION_TABLE).unwrap()["rewritten_text"],
+        RESERVATION_TABLE
+    );
+}
+
+#[test]
 fn reply_rewrite_keeps_a_cell_break_when_an_unrelated_row_is_omitted() {
     let original =
         RESERVATION_TABLE.replace("| 受付 |", "| 備考 | 混雑する場合があります。 |\n| 受付 |");
@@ -910,6 +976,58 @@ fn reply_rewrite_keeps_targets_with_receipt_numbers_when_rows_are_omitted() {
     for bad in [swapped, conflicting, repeated_target] {
         assert!(finish(&request, &bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn reply_rewrite_checks_identifiers_in_tables_without_breaks() {
+    let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
+    let estimate = "| 101 | オンライン | 見積書 | 見積書を確認しました。控えを保管しました。 |";
+    let order = "| 102 | オンライン | 発注書 | 発注書を送付しました。 |";
+    let short = "| 101 | オンライン | 見積書 | 点検し、写しを残しました。 |";
+    let original = format!("{header}\n{estimate}\n{order}");
+    let kept = format!("{header}\n{short}");
+    let reordered = format!("{header}\n{order}\n{short}");
+    let borrowed = kept.replace("| 見積書 |", "| 発注書 |");
+    assert!(render_markdown(&kept).contains("<td>101</td><td>オンライン</td><td>見積書</td>"));
+    assert!(render_markdown(&borrowed).contains("<td>101</td><td>オンライン</td><td>発注書</td>"));
+
+    let request = json!({"text": original, "question": "受付番号101の対象は何ですか？"});
+    for answer in [kept, reordered] {
+        assert_eq!(finish(&request, &answer).unwrap()["rewritten_text"], answer);
+    }
+    assert!(finish(&request, &borrowed).is_err());
+}
+
+#[test]
+fn reply_rewrite_checks_the_retained_table_when_other_tables_have_the_same_headers() {
+    let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
+    let orders = format!(
+        "{header}\n| 101 | オンライン | 見積書 | 見積書を確認しました。 |\n\
+         | 102 | 窓口 | 発注書 | 発注書を送付しました。 |"
+    );
+    let archive = format!("{header}\n| 201 | 郵送 | 請求書 | 請求書の控えを保管しました。 |");
+    let kept = format!("{header}\n| 101 | オンライン | 見積書 | 点検しました。 |");
+    let borrowed = kept.replace("| 見積書 |", "| 請求書 |");
+
+    for (original, selected) in [
+        (format!("{archive}\n\n{orders}"), String::new()),
+        (
+            format!("## 控え\n\n{archive}\n\n## 対象の確認\n\n{orders}"),
+            String::from("## 対象の確認\n\n"),
+        ),
+    ] {
+        let request = json!({"text": original, "question": "受付番号101の対象は何ですか？"});
+        let answer = format!("{selected}{kept}");
+        assert_eq!(finish(&request, &answer).unwrap()["rewritten_text"], answer);
+        assert!(finish(&request, &format!("{selected}{borrowed}")).is_err());
+    }
+
+    let original = format!("{orders}\n\n{archive}");
+    let request = json!({"text": original, "question": "受付番号201の対象は何ですか？"});
+    assert_eq!(
+        finish(&request, &archive).unwrap()["rewritten_text"],
+        archive
+    );
 }
 
 #[test]
@@ -1513,7 +1631,9 @@ fn identical_heading_occurrences_cannot_exchange_table_breaks() {
 
     assert!(finish(&question, &original).is_ok());
     assert!(finish(&question, &moved).is_err());
-    assert!(finish(&question, &format!("## 受付結果\n\n{RESERVATION_TABLE}")).is_err());
+    for table in [RESERVATION_TABLE, &without_break] {
+        assert!(finish(&question, &format!("## 受付結果\n\n{table}")).is_err());
+    }
 }
 
 #[test]
@@ -1543,7 +1663,11 @@ fn reply_rewrite_can_omit_an_unrelated_section_with_the_same_heading() {
             html.contains("<td>受付番号を表示します。<br>受付を知らせるメールが届きます。</td>")
         );
         assert!(!html.contains("営業時間"));
-        let moved = hours.replace("南口 |", "南口<br> |");
+        let moved = format!(
+            "{}\n\n{}",
+            receipt.replace("<br>", ""),
+            hours.replace("南口 |", "南口<br> |")
+        );
         assert!(finish(&request, &moved).is_err());
     }
 }
@@ -1579,10 +1703,14 @@ fn reply_rewrite_matches_nested_table_context_when_parent_headings_repeat() {
         "text": original,
         "question": "Web受付のあとにどんな通知が届きますか？",
     });
-    let wrong_section = counter.replace(&without_break, RECEIPT_CHANNEL_TABLE);
+    let moved = format!(
+        "{}\n\n{}",
+        counter.replace(&without_break, RECEIPT_CHANNEL_TABLE),
+        web.replace("<br>", "")
+    );
 
     assert_eq!(finish(&request, &web).unwrap()["rewritten_text"], web);
-    assert!(finish(&request, &wrong_section).is_err());
+    assert!(finish(&request, &moved).is_err());
 }
 
 #[test]
