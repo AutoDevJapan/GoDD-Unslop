@@ -616,6 +616,97 @@ fn comparison_checks_allow_explicit_reselection_after_withdrawal() {
 }
 
 #[test]
+fn comparison_checks_use_the_writers_choice_after_a_decline() {
+    let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
+    let cases = [
+        (
+            "B案は見送ります。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案で進めません。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案は見送ります。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は見送ります。B案を選びます。B案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案で進めません。A案を選びます。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "僕は「B案を採用しません」と決めました。同僚はB案にします。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "僕は「B案を採用しません」と決めました。僕はB案にします。B案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "僕は「B案を採用しません」と決めました。同僚は、A案からB案にします。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "僕は「B案を採用しません」と決めました。僕はB案を選びます。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "僕は「B案を採用しません」と決めました。同僚はB案を選びます。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。A案を選びます。同僚はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案で進めません。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "同僚はA案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "同僚はB案で進めません。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (closing, target, result) in cases {
+        let actual = (
+            approval_target(closing),
+            check_comparison(EXAMPLE_OPTIONS, &format!("{recommendation}\n{closing}")),
+        );
+        let expected = (target, result);
+        if actual != expected {
+            mismatches.push(format!(
+                "{closing}\n  actual {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
 fn comparison_checks_reject_a_reason_attached_to_another_action() {
     for decision in [
         concat!(
@@ -842,7 +933,14 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     }
     let target = approval.name("target")?;
     let selection = Regex::new(&format!(
-        r"{alternative}(?<method>{METHOD_NAMES})(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|を採用し)"
+        concat!(
+            r"(?:(?<other_speaker>同僚|先方)[はが][、\s]*)?",
+            r"(?:(?:{methods})から[、\s]*)?",
+            r"{alternative}(?<method>{methods})",
+            r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|を(?:採用し|選び)|は見送り)",
+        ),
+        methods = METHOD_NAMES,
+        alternative = alternative,
     ))
     .unwrap();
     // The undecided statement must be about the choice of plan.
@@ -858,8 +956,10 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             selected = None;
             continue;
         }
-        // A note without a selection action leaves the current choice in place.
-        let mut actions = selection.captures_iter(statement);
+        // The writer's selection controls which plan a later question can refer to.
+        let mut actions = selection
+            .captures_iter(statement)
+            .filter(|action| action.name("other_speaker").is_none());
         let Some(action) = actions.next() else {
             continue;
         };
@@ -872,13 +972,15 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             ("への切替", "は見送ります")
             | ("に切り替え", "る案は見送ります")
             | ("に切り替え" | "に変更し", "ません") => {}
-            ("を採用し", "ません") | ("にしま", "せん") => {
+            ("を採用し" | "を選び" | "で進め" | "のまま進め", "ません")
+            | ("にしま", "せん")
+            | ("は見送り", "ます" | "ました") => {
                 if selected.is_some() && SharingMethod::from_name(&action["method"]) == selected {
                     selected = None;
                     requires_reselection = true;
                 }
             }
-            ("への切替", _) => selected = None,
+            ("への切替" | "は見送り", _) => selected = None,
             ("にしま", "す" | "した") | (_, "ます" | "ました" | "て進めます" | "、") =>
             {
                 selected = Some(SharingMethod::from_name(&action["method"])?);
