@@ -2779,33 +2779,58 @@ fn rewrite_prompt_preserves_known_ci_timing_and_operation_order() {
 }
 
 #[test]
-fn rewrite_prompt_does_not_assign_unknown_ci_or_check_timing() {
-    let source = "統合後にCIが失敗しました。次回は同じチェックを先に実行します。";
-    let input = json!({"text": source});
-    let prompt = prepare(&input).unwrap();
-    let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
-    assert!(
-        guidance.contains("どの段階の CI か、次のチェックを何より先に行うのかが分からないとき")
-    );
-    assert!(
-        guidance
-            .contains("「統合後に CI が失敗した」しか分からなければ、「CI が失敗しました」と書く")
-    );
-    assert!(guidance.contains("「統合前に実行します」と推測しない"));
-    assert!(guidance.contains("どの操作の前後かを書き手に尋ねる"));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(payload).unwrap(),
-        input
-    );
+fn rewrite_prompt_keeps_coarse_order_without_assigning_the_integration() {
+    let cases = [
+        (
+            "統合後にCIの型チェックが失敗しました。次回は同じチェックを先に実行します。",
+            "統合後にCIの型チェックが失敗しました。\n次回は同じチェックを先に行います。",
+        ),
+        (
+            "何を統合したかは確認できていません。統合後にCIの型チェックが失敗しました。",
+            "何を統合したかは未確認です。\n統合後にCIの型チェックが失敗しました。",
+        ),
+        (
+            "通知設定を統合した後、CIの型チェックが失敗しました。統合がmainへのマージだったかは確認できていません。",
+            "通知設定を統合した後に、CIの型チェックが失敗しました。\nその統合がmainへのマージだったかは未確認です。",
+        ),
+    ];
+    for (source, revised) in cases {
+        let input = json!({"text": source});
+        let prompt = prepare(&input).unwrap();
+        let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
+        for rule in [
+            "統合が先にあり、その後に CI が失敗したことまで分かるなら、その順序を残す",
+            "何を統合したかと、統合がどの操作を指すかは別の情報として扱う",
+            "対象名と操作についての留保を残す",
+            "原稿にない未確認事項は足さない",
+            "「統合前に実行します」と推測しない",
+            "次の判断が操作の違いやマージの前後で変わるなら",
+        ] {
+            assert!(guidance.contains(rule), "{rule}");
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(payload).unwrap(),
+            input
+        );
+        assert_eq!(finish(&input, revised).unwrap()["rewritten_text"], revised);
+    }
+}
 
-    let revised = "CIが失敗しました。次回は同じチェックを先に実行します。";
-    assert_eq!(finish(&input, revised).unwrap()["rewritten_text"], revised);
-    let question = "どの操作の後にCIが失敗しましたか？";
+#[test]
+fn rewrite_returns_a_question_when_ci_timing_is_needed_for_the_next_decision() {
+    let questions = [
+        "「統合」はどの操作を指しますか？",
+        "mainへのマージが行われた場合、CIの型チェックの失敗はその前ですか、後ですか？",
+    ];
     let result = godd_unslop::rewrite::run(&json!({
-        "text": source, "context": {"missing_facts": [question]}
+        "text": "統合後にCIの型チェックが失敗しました。",
+        "context": {
+            "purpose": "CIの失敗とmainへのマージの前後で次の作業を選ぶ報告",
+            "missing_facts": questions
+        }
     }))
     .unwrap();
     assert_eq!(result["status"], "needs_context");
-    assert_eq!(result["questions"], json!([question]));
+    assert_eq!(result["questions"], json!(questions));
     assert!(result.get("rewritten_text").is_none());
 }
