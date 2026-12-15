@@ -2747,3 +2747,65 @@ fn real_ai_grades_formality_by_recipient_and_keeps_deadline_and_no_official_emoj
     );
     facts(&official);
 }
+
+#[test]
+fn rewrite_prompt_preserves_known_ci_timing_and_operation_order() {
+    for (source, revised) in [
+        (
+            "作業ブランチをmainにリベースしてMRを提出しました。MRを提出した後にCIが失敗しました。まだmainにマージしていません。",
+            "作業ブランチをmainにリベースしてMRを出した後、CIが失敗しました。まだmainにはマージしていません。",
+        ),
+        (
+            "MRの提出後にmainへマージしました。CIが失敗したのはマージの後です。作業ブランチはMRを出す前にmainへリベースしました。",
+            "作業ブランチをmainにリベースしてMRを出し、mainにマージした後でCIが失敗しました。",
+        ),
+    ] {
+        let input = json!({"text": source});
+        let prompt = prepare(&input).unwrap();
+        let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
+        for rule in [
+            "元の情報にある操作と順序を保って書く",
+            "MR を出した後に CI が失敗したと分かっていれば、その順序を書く",
+            "マージの前か後か分かり、その時点が読み手の判断に関わるなら、前後関係も残す",
+        ] {
+            assert!(guidance.contains(rule), "{rule}");
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(payload).unwrap(),
+            input
+        );
+        assert_eq!(finish(&input, revised).unwrap()["rewritten_text"], revised);
+    }
+}
+
+#[test]
+fn rewrite_prompt_does_not_assign_unknown_ci_or_check_timing() {
+    let source = "統合後にCIが失敗しました。次回は同じチェックを先に実行します。";
+    let input = json!({"text": source});
+    let prompt = prepare(&input).unwrap();
+    let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
+    assert!(
+        guidance.contains("どの段階の CI か、次のチェックを何より先に行うのかが分からないとき")
+    );
+    assert!(
+        guidance
+            .contains("「統合後に CI が失敗した」しか分からなければ、「CI が失敗しました」と書く")
+    );
+    assert!(guidance.contains("「統合前に実行します」と推測しない"));
+    assert!(guidance.contains("どの操作の前後かを書き手に尋ねる"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(payload).unwrap(),
+        input
+    );
+
+    let revised = "CIが失敗しました。次回は同じチェックを先に実行します。";
+    assert_eq!(finish(&input, revised).unwrap()["rewritten_text"], revised);
+    let question = "どの操作の後にCIが失敗しましたか？";
+    let result = godd_unslop::rewrite::run(&json!({
+        "text": source, "context": {"missing_facts": [question]}
+    }))
+    .unwrap();
+    assert_eq!(result["status"], "needs_context");
+    assert_eq!(result["questions"], json!([question]));
+    assert!(result.get("rewritten_text").is_none());
+}
