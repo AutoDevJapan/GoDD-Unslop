@@ -964,13 +964,17 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
     let pattern = CHECK_RESULT.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let verb = receipt_check_verb_pattern();
+        let adverb = format!(r"(?:(?:実際に|確かに|既に|すでに){separator})?");
+        let result_topic =
+            format!(r"(?:(?:この|その)\s*)?(?P<result_topic>{RECEIPT_MESSAGE})[がは]{separator}");
         regex::Regex::new(&format!(
             r"(?x)\A
                 {separator}(?:どうか{separator})?(?:を{separator})?
                 (?:確認し|調べ|確かめ)(?:ました|た)(?:ところ|結果){separator}
-                (?:(?:実際に|確かに|既に|すでに){separator})?
-                (?:(?:(?:この|その)\s*)?(?P<result_topic>{RECEIPT_MESSAGE})[がは]{separator})?
-                {verb}(?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?",
+                (?:{adverb}{result_topic})?
+                {adverb}(?P<result_predicate>
+                    {verb}(?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?
+                )",
         ))
         .expect("constant receipt check outcome pattern")
     });
@@ -981,7 +985,7 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
         .name("result_topic")
         .is_none_or(|m| m.as_str() == topic)
         && result
-            .get(0)
+            .name("result_predicate")
             .is_some_and(|m| asserted_receipt_result(tail, m, Some(topic)))
 }
 

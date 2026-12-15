@@ -1463,16 +1463,25 @@ fn leading_action_reads_the_result_of_an_embedded_receipt_check() {
 }
 
 #[test]
-fn leading_action_checks_the_receipt_after_a_factual_adverb() {
+fn leading_action_checks_receipt_result_with_and_without_a_topic() {
     let opening = "追加の対応がありました。";
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
-    for adverb in ["実際に", "", "確かに"] {
+    for prefix in [
+        "その問い合わせは実際に",
+        "実際にその問い合わせは",
+        "その問い合わせは",
+        "その問い合わせが、確かに",
+        "実際に",
+        "",
+        "確かに",
+    ] {
         for (outcome, expected) in [
             ("届いていました。", 0),
             ("届いていたかはまだ分かりませんでした。", 1),
+            ("届いていませんでした。", 1),
             ("届いていた場合は転送します。", 1),
         ] {
-            let text = format!("{opening}{check}{adverb}{outcome}");
+            let text = format!("{opening}{check}{prefix}{outcome}");
             let locations: Vec<_> = analyze(&text)
                 .unwrap()
                 .findings
@@ -1482,6 +1491,20 @@ fn leading_action_checks_the_receipt_after_a_factual_adverb() {
                 .collect();
             assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
         }
+    }
+    for result in [
+        "そのメールは実際に届いていました。",
+        "実際に別の問い合わせが届いていました。",
+    ] {
+        let text = format!("{opening}{check}{result}");
+        let locations: Vec<_> = analyze(&text)
+            .unwrap()
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .map(|finding| (finding.start.byte, finding.end.byte))
+            .collect();
+        assert_eq!(locations, [(0, opening.len())], "{text:?}");
     }
 }
 
