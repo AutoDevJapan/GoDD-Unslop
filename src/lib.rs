@@ -1082,7 +1082,10 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let introduction = r"実は|実際は|念のため(?:に)?";
         let manner = r"よく|詳しく|改めて";
         let review = format!(
-            r"(?:(?:{manner}){separator})?(?:見(?:ると|て)|(?:照合し|確認し|調べ|確かめ)て)"
+            r"(?:(?:{manner}){separator})?(?:
+                (?:見|調べ|確かめ)(?:ると|て)
+                |(?:照合|確認)(?:すると|して)
+            )"
         );
         regex::Regex::new(&format!(
             r"(?x)\A{separator}

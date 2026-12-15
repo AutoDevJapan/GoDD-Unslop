@@ -1509,7 +1509,7 @@ fn leading_action_checks_receipt_result_with_and_without_a_topic() {
 }
 
 #[test]
-fn leading_action_applies_corrections_after_a_review_introduction() {
+fn leading_action_reads_review_outcomes_with_or_without_a_comma() {
     let opening = "追加の対応がありました。";
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
     for topic in ["その問い合わせは", ""] {
@@ -1521,6 +1521,12 @@ fn leading_action_applies_corrections_after_a_review_introduction() {
             "改めて見ると",
             "詳しく確かめて",
             "私も念のためよく見て",
+            "確認すると",
+            "確認すると、",
+            "照合すると",
+            "照合すると、",
+            "調べると",
+            "確かめると",
         ] {
             for (outcome, expected) in [
                 ("別件でした。", 1),
