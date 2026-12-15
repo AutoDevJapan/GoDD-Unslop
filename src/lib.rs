@@ -863,8 +863,10 @@ fn receipt_is_unconfirmed(statement: &str) -> bool {
         let addressee = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:者|さん|様)|担当|先方)に[はも]?";
         let modifiers = format!(r"(?:(?:念のため|次[はに]|直接(?:に)?|{factuality}){separator})*");
         let verbs = RECEIPT_VERBS.join("|");
-        let receipt =
-            format!(r"{RECEIPT_MESSAGE}[がは]{separator}(?:{factuality}{separator})?(?:{verbs})");
+        // Demonstratives can refer back to the receipt under discussion.
+        let receipt = format!(
+            r"(?:(?:この|その)\s*)?{RECEIPT_MESSAGE}[がは]{separator}(?:{factuality}{separator})?(?:{verbs})"
+        );
         // Check what the question or condition refers to. Keep causal から
         // outside the interrogative か branch.
         regex::Regex::new(&format!(
@@ -894,7 +896,7 @@ fn asks_about_next_action(statement: &str) -> bool {
     NEXT_ACTION_QUESTION
         .get_or_init(|| {
             let action = r"(?:共有|転送|送付|連絡|回答|返信|提出|何を|どう)";
-            let acceptable = r"(?:よろしい|よい|いい)です";
+            let acceptable = r"(?:よろしい|よい|いい)(?:です|でしょう)";
             regex::Regex::new(&format!(
                 r"(?x)(?:
                     (?:{action}し|送り)(?:ます|ましょう)

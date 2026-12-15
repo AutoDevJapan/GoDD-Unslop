@@ -722,6 +722,38 @@ fn leading_action_distinguishes_receipt_verification_from_follow_up_questions() 
 }
 
 #[test]
+fn leading_action_distinguishes_referenced_receipts_from_next_action_questions() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for (ending, expected) in [
+        (
+            "担当者に直接、その問い合わせがあったか確認してから、次はどなたに送ればよいですか？",
+            1,
+        ),
+        ("次はどなたに送ればよいでしょうか？", 0),
+        (
+            "担当者に直接その問い合わせがあったかを確認してから、次はどなたに送ればよいでしょうか？",
+            1,
+        ),
+        ("その問い合わせがあった場合は、確認後に共有します。", 1),
+        ("この問い合わせが本当にあったのか担当者に確認します。", 1),
+        (
+            "別件の問い合わせがあったかを確認してから、次はどなたに送ればよいでしょうか？",
+            0,
+        ),
+        ("その問い合わせの確認先に間違いがないか確認します。", 0),
+        ("その問い合わせの共有先に間違いがないか確認します。", 0),
+        (
+            "その問い合わせがあったことを確認しましたので、次はどなたに送ればよいでしょうか？",
+            0,
+        ),
+    ] {
+        let text =
+            format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [
