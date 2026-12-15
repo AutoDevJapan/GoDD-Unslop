@@ -1317,6 +1317,41 @@ fn leading_action_distinguishes_receiving_another_message_from_verifying_the_ori
 }
 
 #[test]
+fn leading_action_keeps_receipt_and_verification_when_the_writer_is_explicit() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    let check = "という問い合わせがあった、ということでその問い合わせがあったかを調べたところ、";
+    let notice = |outcome: &str| format!("{ADDITIONAL_NOTICE}{request}{check}{outcome}");
+    let unchecked = "それは同じ問い合わせだとは確認できませんでした";
+
+    for writer in ["", "私は", "私は、", "私が", "わたしは"] {
+        let other_mail = notice(&format!(
+            "届いていましたが、{writer}別のメールも受信していて、それは別件でした。"
+        ));
+        assert_leading_action_count(&other_mail, 0);
+
+        let confirmed = notice(&format!(
+            "届いていましたが、{unchecked}ので、照合し、{writer}同じ問い合わせだと確認しました。"
+        ));
+        assert_leading_action_count(&confirmed, 0);
+
+        let confirmed_after_writer = notice(&format!(
+            "届いていましたが、{unchecked}ので、{writer}照合して同じ問い合わせだと確認しました。"
+        ));
+        assert_leading_action_count(&confirmed_after_writer, 0);
+
+        let pending = notice(&format!(
+            "届いていましたが、{writer}同じ問い合わせだとは確認できませんでした。"
+        ));
+        assert_leading_action_count(&pending, 1);
+
+        let original_pending = notice(&format!(
+            "届いていましたが、{writer}別のメールも受信していて、それは別件でしたが、元の問い合わせかはまだ分かっていません。"
+        ));
+        assert_leading_action_count(&original_pending, 1);
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [
