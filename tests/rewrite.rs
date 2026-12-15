@@ -689,6 +689,56 @@ fn reply_rewrite_can_omit_an_unrelated_table_that_has_a_break() {
 }
 
 #[test]
+fn reply_rewrite_preserves_the_header_of_each_retained_table() {
+    let original = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |\n\
+                    | 101 | オンライン | 見積書 | 見積書を確認しました。<br>控えを保管しました。 |\n\
+                    | 102 | 窓口 | 発注書 | 発注書を送付しました。 |";
+    for source in [original.to_owned(), original.replace("<br>", "")] {
+        let kept = source.rsplit_once('\n').unwrap().0;
+        let renamed = kept.replace("| 説明 |", "| 備考 |");
+        let borrowed = renamed.replace("| 見積書 |", "| 発注書 |");
+        assert!(render_markdown(&renamed).contains("<th>備考</th>"));
+        let request = json!({"text": source, "question": "受付番号101の対象は何ですか？"});
+
+        assert_eq!(finish(&request, kept).unwrap()["rewritten_text"], kept);
+        assert!(finish(&request, &renamed).is_err());
+        assert!(finish(&request, &borrowed).is_err());
+        assert!(
+            finish(
+                &json!({"text": source}),
+                &source.replace("| 説明 |", "| 備考 |")
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn reply_rewrite_preserves_the_heading_path_of_each_retained_table() {
+    let archive = "| 場所 | 保管方法 |\n| --- | --- |\n| 書庫 | 原本を保管します。必要に応じて取り出します。 |";
+    let receipt = format!("# 手続き\n\n## 受付結果\n\n{RESERVATION_TABLE}");
+    let original = format!("{receipt}\n\n# 保管\n\n{archive}");
+    let request = json!({"text": original, "question": "受付結果と原本の保管方法は何ですか？"});
+    let archive_with_break = archive.replace("保管します。必要", "保管します。<br>必要");
+    let only_archive = format!("# 保管\n\n{archive_with_break}");
+
+    assert_eq!(
+        finish(&request, &only_archive).unwrap()["rewritten_text"],
+        only_archive
+    );
+    assert!(finish(&request, &receipt.replace("## 受付結果", "## 受付の回答")).is_err());
+    assert!(finish(&request, &receipt.replace("# 手続き\n\n", "")).is_err());
+    let moved = format!(
+        "{}\n\n{only_archive}",
+        receipt
+            .replace("## 受付結果", "## 受付の回答")
+            .replace("<br>", "")
+    );
+    assert!(render_markdown(&moved).contains("<h2>受付の回答</h2>"));
+    assert!(finish(&request, &moved).is_err());
+}
+
+#[test]
 fn reply_rewrite_can_omit_a_table_with_partially_shared_identifiers() {
     let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
     let online = format!(

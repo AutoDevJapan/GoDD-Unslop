@@ -491,27 +491,14 @@ fn answer_identifier_columns(header: &TableRow<'_>) -> impl Iterator<Item = usiz
         .filter_map(move |heading| unique_column(header, heading))
 }
 
-fn table_has_protection(table: Table<'_>, answer: bool) -> bool {
-    table_has_breaks(table) || (answer && answer_identifier_columns(&table[0]).next().is_some())
-}
-
 impl Section<'_> {
     fn has_tables(&self) -> bool {
         !self.tables.is_empty() || self.children.iter().any(Self::has_tables)
     }
 
     fn has_breaks(&self) -> bool {
-        self.has_protected_tables(false)
-    }
-
-    fn has_protected_tables(&self, answer: bool) -> bool {
-        self.tables
-            .iter()
-            .any(|table| table_has_protection(table, answer))
-            || self
-                .children
-                .iter()
-                .any(|section| section.has_protected_tables(answer))
+        self.tables.iter().any(|table| table_has_breaks(table))
+            || self.children.iter().any(Self::has_breaks)
     }
 }
 
@@ -1108,7 +1095,7 @@ fn keeps_table_breaks(
     rewritten: Table<'_>,
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !table_has_protection(original, check.answer) {
+    if !check.answer && !table_has_breaks(original) {
         return true;
     }
     let header = &original[0];
@@ -1176,10 +1163,7 @@ fn keeps_table_group_breaks(
     rewritten: &[Table<'_>],
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !original
-        .iter()
-        .any(|&table| table_has_protection(table, check.answer))
-    {
+    if !check.answer && !original.iter().copied().any(table_has_breaks) {
         return true;
     }
     match (original, rewritten) {
@@ -1248,13 +1232,21 @@ fn keeps_tables_in_section(
     if !check.answer {
         return keeps_table_group_breaks(&original, &rewritten, check);
     }
-    let mut rewritten = tables_by_header(rewritten);
-    tables_by_header(original)
-        .into_iter()
-        .all(|(header, tables)| {
-            let candidates = rewritten.remove(header).unwrap_or_default();
-            keeps_table_group_breaks(&tables, &candidates, check)
-        })
+    let mut original = tables_by_header(original);
+    // Validate every table in the answer before considering the source tables
+    // that have no counterpart.
+    for (header, retained) in tables_by_header(rewritten) {
+        let Some(source) = original.remove(header) else {
+            return false;
+        };
+        if !keeps_table_group_breaks(&source, &retained, check) {
+            return false;
+        }
+    }
+    original
+        .into_values()
+        .flatten()
+        .all(|table| check.omit_table(table))
 }
 
 type SectionCue<'a> = (Vec<Heading<'a>>, TableCue<'a>);
@@ -1341,25 +1333,50 @@ fn children_by_heading<'a>(
     by_heading
 }
 
+fn keeps_answer_child_sections(
+    original: &Section<'_>,
+    rewritten: &Section<'_>,
+    check: &mut TableBreakCheck,
+) -> bool {
+    let mut original = children_by_heading(&original.children);
+    // A table must stay under the same heading path. Heading changes in
+    // prose without tables remain outside this check.
+    for (heading, retained) in children_by_heading(&rewritten.children) {
+        if retained.iter().all(|section| !section.has_tables()) {
+            continue;
+        }
+        let Some(source) = original.remove(&heading) else {
+            return false;
+        };
+        if !keeps_section_group_breaks(&source, &retained, check) {
+            return false;
+        }
+    }
+    original
+        .into_values()
+        .flatten()
+        .all(|section| check.omit_section(section))
+}
+
 fn keeps_section_breaks(
     original: &Section<'_>,
     rewritten: &Section<'_>,
     check: &mut TableBreakCheck,
 ) -> bool {
-    if !original.has_protected_tables(check.answer) {
+    if !check.answer && !original.has_breaks() {
         return true;
     }
     if !keeps_tables_in_section(original, rewritten, check) {
         return false;
     }
+    if check.answer {
+        return keeps_answer_child_sections(original, rewritten, check);
+    }
     let mut rewritten = children_by_heading(&rewritten.children);
     children_by_heading(&original.children)
         .into_iter()
         .all(|(heading, sections)| {
-            if sections
-                .iter()
-                .all(|section| !section.has_protected_tables(check.answer))
-            {
+            if sections.iter().all(|section| !section.has_breaks()) {
                 return true;
             }
             let candidates = rewritten.remove(&heading).unwrap_or_default();
@@ -1419,15 +1436,15 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
     let answer = input.get("question").is_some();
     let protected_error = "保護した表記・保持語が変わったため改稿を採用できません。";
     let before = editable_breaks(original, answer);
-    let after = editable_breaks(
-        rewritten,
-        answer && before.document.has_protected_tables(true),
-    );
+    let check_answer_tables = answer && before.document.has_tables();
+    let after = editable_breaks(rewritten, check_answer_tables);
     let mut check = TableBreakCheck {
         answer,
         ..TableBreakCheck::default()
     };
-    if !keeps_section_breaks(&before.document, &after.document, &mut check) {
+    if (!answer || check_answer_tables)
+        && !keeps_section_breaks(&before.document, &after.document, &mut check)
+    {
         return Err(Error(protected_error));
     }
     check
