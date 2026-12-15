@@ -4,7 +4,7 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Tag, T
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     ops::Range,
@@ -641,54 +641,112 @@ fn mutable_row_heading(heading: &str) -> bool {
     matches!(heading, "状態" | "優先度")
 }
 
-fn match_unchanged_mutable_columns(
+fn description_subjects<'a>(
+    rows: &[&'a TableRow<'a>],
+    column: usize,
+) -> impl Iterator<Item = (&'a str, usize)> {
+    row_labels(rows, Some(column)).filter_map(|(description, index)| {
+        let (subject, _) = description.split_once(['を', 'は', 'が', 'に'])?;
+        (subject.chars().count() >= 2 && subject.chars().all(char::is_alphanumeric))
+            .then_some((subject, index))
+    })
+}
+
+fn match_description_subjects(
     header: &TableRow<'_>,
     original: &[&TableRow<'_>],
     rewritten: &[&TableRow<'_>],
     matches: &mut Correspondence,
+) -> bool {
+    let Some(column) = unique_column(header, "説明") else {
+        return true;
+    };
+    let statuses: BTreeSet<_> = header
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, heading)| heading.as_ref() == "状態")
+        .flat_map(|(column, _)| {
+            row_labels(original, Some(column)).chain(row_labels(rewritten, Some(column)))
+        })
+        .map(|(status, _)| status)
+        .collect();
+    if statuses.is_empty() {
+        return true;
+    }
+
+    // A retained subject at the start of a description can identify a row.
+    // Repeating a status in the description supplies no independent evidence.
+    let is_independent = |&(subject, _): &(&str, usize)| !statuses.contains(subject);
+    let pairs: Vec<_> = Correspondence::unique_pairs(
+        description_subjects(original, column).filter(is_independent),
+        description_subjects(rewritten, column).filter(is_independent),
+    )
+    .filter(|&(source, target)| matches.targets[source].is_none() && !matches.used[target])
+    .collect();
+    pairs
+        .into_iter()
+        .all(|(source, target)| matches.pair(source, target))
+}
+
+fn match_unchanged_priorities(
+    header: &TableRow<'_>,
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    matches: &mut Correspondence,
+) -> bool {
+    // Check uniqueness across each full priority column and keep conflicts visible.
+    let pairs: Vec<_> = header
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, heading)| heading.as_ref() == "優先度")
+        .flat_map(|(column, _)| {
+            Correspondence::unique_pairs(
+                row_labels(original, Some(column)),
+                row_labels(rewritten, Some(column)),
+            )
+        })
+        .filter(|&(source, target)| matches.targets[source].is_none() && !matches.used[target])
+        .collect();
+    pairs
+        .into_iter()
+        .all(|(source, target)| matches.pair(source, target))
+}
+
+fn keeps_breaks_in_possible_status_order(
+    header: &TableRow<'_>,
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    matches: &Correspondence,
 ) -> bool {
     let remaining = matches
         .targets
         .iter()
         .filter(|target| target.is_none())
         .count();
-    if original.len() != rewritten.len() || remaining == 0 {
+    if remaining < 2 {
         return true;
     }
-    // Collect proposals before pairing so conflicts across columns stay visible.
-    let mut pairs = Vec::new();
-    for (column, heading) in header.cells.iter().enumerate() {
-        let original_labels = row_labels(original, Some(column));
-        let rewritten_labels = row_labels(rewritten, Some(column));
-        match heading.as_ref() {
-            "状態" => {
-                // A status can be reused as work progresses. Require a unique
-                // status match for every row left after matching stronger cues.
-                let by_status: Vec<_> = Correspondence::unique_pairs(
-                    original_labels.filter(|&(_, index)| matches.targets[index].is_none()),
-                    rewritten_labels.filter(|&(_, index)| !matches.used[index]),
-                )
-                .collect();
-                if by_status.len() == remaining {
-                    pairs.extend(by_status);
-                }
-            }
-            "優先度" => {
-                // Check uniqueness across the column before proposing any pair.
-                pairs.extend(
-                    Correspondence::unique_pairs(original_labels, rewritten_labels).filter(
-                        |&(source, target)| {
-                            matches.targets[source].is_none() && !matches.used[target]
-                        },
-                    ),
-                );
-            }
-            _ => {}
-        }
-    }
-    pairs
-        .into_iter()
-        .all(|(source, target)| matches.pair(source, target))
+    header
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, heading)| heading.as_ref() == "状態")
+        .all(|(column, _)| {
+            let pairs: Vec<_> = Correspondence::unique_pairs(
+                row_labels(original, Some(column))
+                    .filter(|&(_, index)| matches.targets[index].is_none()),
+                row_labels(rewritten, Some(column)).filter(|&(_, index)| !matches.used[index]),
+            )
+            .collect();
+            // The same set of statuses can also result from rows trading statuses.
+            // A status order can require a break, but cannot establish a row match.
+            pairs.len() != remaining
+                || pairs.into_iter().all(|(source, target)| {
+                    rewritten[target].keeps_breaks(&original[source].cell_breaks)
+                })
+        })
 }
 
 fn keeps_row_group_breaks(
@@ -701,7 +759,7 @@ fn keeps_row_group_breaks(
     }
     let mut matches = Correspondence::new(original.len(), rewritten.len());
     // Receipt numbers and unchanged row content are independent evidence.
-    let receipt_column = ordinary_header.and_then(receipt_number_column);
+    let receipt_column = ordinary_header.and_then(|header| unique_column(header, "受付番号"));
     let receipt_numbers = receipt_column
         .and_then(|column| unique_rows_by_cell(original, column).map(|numbers| (column, numbers)));
     if let Some((column, numbers)) = &receipt_numbers {
@@ -765,7 +823,11 @@ fn keeps_row_group_breaks(
         return false;
     }
     if let Some(header) = ordinary_header {
-        if !match_unchanged_mutable_columns(header, original, rewritten, &mut matches) {
+        if original.len() == rewritten.len()
+            && (!match_description_subjects(header, original, rewritten, &mut matches)
+                || !match_unchanged_priorities(header, original, rewritten, &mut matches)
+                || !keeps_breaks_in_possible_status_order(header, original, rewritten, &matches))
+        {
             return false;
         }
         matches.match_remaining_in_same_structure();
@@ -807,12 +869,12 @@ fn rows_by_label<'a>(table: Table<'a>) -> BTreeMap<&'a str, Vec<&'a TableRow<'a>
     groups
 }
 
-fn receipt_number_column(header: &TableRow<'_>) -> Option<usize> {
+fn unique_column(header: &TableRow<'_>, title: &str) -> Option<usize> {
     let mut columns = header
         .cells
         .iter()
         .enumerate()
-        .filter_map(|(index, heading)| (heading == "受付番号").then_some(index));
+        .filter_map(|(index, heading)| (heading == title).then_some(index));
     let column = columns.next()?;
     columns.next().is_none().then_some(column)
 }

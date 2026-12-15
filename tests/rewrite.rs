@@ -955,6 +955,77 @@ fn ordinary_rewrite_does_not_follow_a_reused_status_when_status_values_change() 
 }
 
 #[test]
+fn ordinary_rewrite_keeps_a_break_with_its_subject_when_statuses_change_or_rows_move() {
+    let header = "| 状態 | 説明 |\n| --- | --- |\n";
+    let original = format!(
+        "{header}| 完了 | 見積書を確認しました。<br>控えを保存しました。 |\n\
+         | 対応済み | 発注書を送付しました。 |"
+    );
+    let request = json!({"text": original});
+    let estimate = "見積書を点検しました。<br>コピーを保管しました。";
+    let order = "発注書をお送りしました。";
+    let exchanged = format!("{header}| 対応済み | {estimate} |\n| 完了 | {order} |");
+    let reordered = format!("{header}| 対応済み | {order} |\n| 完了 | {estimate} |");
+
+    for (kept, estimate_status) in [(exchanged, "対応済み"), (reordered, "完了")] {
+        let moved = kept
+            .replace("点検しました。<br>", "点検しました。")
+            .replace("発注書をお送りしました。", "発注書を<br>お送りしました。");
+
+        assert!(render_markdown(&kept).contains(&format!(
+            "<td>{estimate_status}</td><td>見積書を点検しました。<br>"
+        )));
+        assert!(render_markdown(&moved).contains("<td>発注書を<br>お送りしました。</td>"));
+        assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
+        assert!(finish(&request, &moved).is_err());
+    }
+}
+
+#[test]
+fn ordinary_rewrite_rejects_moving_a_break_when_only_status_values_distinguish_rows() {
+    let header = "| 状態 | 説明 |\n| --- | --- |\n";
+    let original = format!(
+        "{header}| 完了 | 受付票を渡しました。<br>控えを残しました。 |\n\
+         | 対応済み | 受付票が届きました。受け取った日を控えました。 |"
+    );
+    let request = json!({"text": original});
+    let delivery = "受付票をお渡ししました。";
+    let receipt = "受付票を受け取りました。";
+    let candidate = |delivery_break: &str, receipt_break: &str| {
+        format!(
+            "{header}| 対応済み | {delivery}{delivery_break}写しを残しました。 |\n\
+             | 完了 | {receipt}{receipt_break}日付を記録しました。 |"
+        )
+    };
+
+    assert!(finish(&request, &candidate("", "<br>")).is_err());
+    assert!(finish(&request, &candidate("<br>", "")).is_err());
+    let both_keep_the_break = candidate("<br>", "<br>");
+    assert_eq!(
+        finish(&request, &both_keep_the_break).unwrap()["rewritten_text"],
+        both_keep_the_break
+    );
+}
+
+#[test]
+fn ordinary_rewrite_does_not_use_a_status_repeated_at_the_start_of_a_description() {
+    let original = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 完了 | 完了を伝えました。<br>控えを残しました。 |\n",
+        "| 対応済み | 対応済みである旨を伝えました。 |",
+    );
+    let moved = concat!(
+        "| 状態 | 説明 |\n",
+        "| --- | --- |\n",
+        "| 対応済み | 対応済みになったことをお知らせし、写しを残しました。 |\n",
+        "| 完了 | 完了を<br>お知らせしました。 |",
+    );
+    assert!(render_markdown(moved).contains("<td>完了</td><td>完了を<br>"));
+    assert!(finish(&json!({"text": original}), moved).is_err());
+}
+
+#[test]
 fn ordinary_rewrite_preserves_a_break_when_another_priority_is_paraphrased() {
     let original = concat!(
         "| 優先度 | 説明 |\n",
