@@ -847,46 +847,104 @@ fn asserts_quotative_consequence(tail: &str) -> bool {
     let statement = first_sentence
         .trim_end_matches(['。', '！', '!'])
         .trim_end();
-    if statement.is_empty() || receipt_is_unconfirmed(statement) {
+    if statement.is_empty() {
         return false;
     }
-    !statement.ends_with(['？', '?', 'か']) || asks_about_next_action(statement)
+    match receipt_check(statement) {
+        Some(ReceiptCheck::Confirmed) => true,
+        Some(ReceiptCheck::Pending) => false,
+        None => !statement.ends_with(['？', '?', 'か']) || asks_about_next_action(statement),
+    }
 }
 
-fn receipt_is_unconfirmed(statement: &str) -> bool {
+enum ReceiptCheck {
+    Confirmed,
+    Pending,
+}
+
+const RECEIPT_CHECK_COMPLEMENT: &str = r"(?:と|こと[をはが])";
+const COMPLETED_CHECK: &str = r"確認(?:(?:でき|し)(?:ました|た)|済み(?:です)?)";
+
+fn receipt_check_verb_pattern() -> String {
+    let completed = RECEIPT_VERBS.join("|");
+    format!(r"(?:{completed}|(?:届いて|来て)い(?:ました|ます|た|る))")
+}
+
+fn receipt_check(statement: &str) -> Option<ReceiptCheck> {
     static RECEIPT_VERIFICATION: OnceLock<regex::Regex> = OnceLock::new();
     let verification = RECEIPT_VERIFICATION.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let factuality = r"(?:本当に|実際に)";
-        // The addressee and adverbs precede the clause being checked. A new
-        // topic such as 共有先 is part of that clause.
+        // An addressee can precede the topic. A destination such as 共有先
+        // remains a separate topic.
         let addressee = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:者|さん|様)|担当|先方)に[はも]?";
         let modifiers = format!(r"(?:(?:念のため|次[はに]|直接(?:に)?|{factuality}){separator})*");
-        let verbs = RECEIPT_VERBS.join("|");
-        // Demonstratives can refer back to the receipt under discussion.
-        let receipt = format!(
-            r"(?:(?:この|その)\s*)?{RECEIPT_MESSAGE}[がは]{separator}(?:{factuality}{separator})?(?:{verbs})"
-        );
-        // Check what the question or condition refers to. Keep causal から
-        // outside the interrogative か branch.
+        let verb = receipt_check_verb_pattern();
         regex::Regex::new(&format!(
             r"(?x)\A
                 {modifiers}(?:{addressee}{separator}{modifiers})?
                 (?:
-                    間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
+                    (?:(?:この|その)\s*)?(?P<topic>{RECEIPT_MESSAGE})[がは]
+                    {separator}(?:{factuality}{separator})?{verb}\s*
+                    (?:
+                        {RECEIPT_CHECK_COMPLEMENT}{separator}
+                            (?:(?P<confirmation>{COMPLETED_CHECK})|確認(?:でき|し|す|済み))
+                        | ら|なら|場合
+                        | (?:の\s*)?(?:[？?]|(?P<question>か)(?:[^ら]|\z))
+                    )
+                    | 間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
                     | 合って(?:いれば|いたら|いる(?:なら|場合))
-                    | {receipt}(?:ら|なら|場合)
                     | (?:
                         (?:お)?間違い(?:\s*[がは])?\s*(?:ない(?:です)?|なかった|ありません)
                         | 合って(?:いる|いた|います)
                         | 本当(?:だ|です)?
-                        | {receipt}
                     )\s*(?:の\s*)?(?:[？?]|か(?:[^ら]|\z))
                 )",
         ))
         .expect("constant receipt verification pattern")
     });
-    verification.is_match(statement)
+    let check = verification.captures(statement)?;
+    // The first sentence can give the result of an embedded receipt question.
+    // A following sentence has already been excluded.
+    let confirmed =
+        if let (Some(question), Some(topic)) = (check.name("question"), check.name("topic")) {
+            reports_receipt_check_result(&statement[question.end()..], topic.as_str())
+        } else {
+            check
+                .name("confirmation")
+                .is_some_and(|m| asserted_clause_ending(&statement[m.end()..]))
+        };
+    Some(if confirmed {
+        ReceiptCheck::Confirmed
+    } else {
+        ReceiptCheck::Pending
+    })
+}
+
+fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
+    static CHECK_RESULT: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = CHECK_RESULT.get_or_init(|| {
+        let separator = r"[\s、，,]*";
+        let verb = receipt_check_verb_pattern();
+        regex::Regex::new(&format!(
+            r"(?x)\A
+                {separator}(?:どうか{separator})?(?:を{separator})?
+                (?:確認し|調べ|確かめ)(?:ました|た)(?:ところ|結果){separator}
+                (?:(?:確かに|既に|すでに){separator})?
+                (?:(?:(?:この|その)\s*)?(?P<result_topic>{RECEIPT_MESSAGE})[がは]{separator})?
+                {verb}(?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?",
+        ))
+        .expect("constant receipt check outcome pattern")
+    });
+    let Some(result) = pattern.captures(tail) else {
+        return false;
+    };
+    result
+        .name("result_topic")
+        .is_none_or(|m| m.as_str() == topic)
+        && result
+            .get(0)
+            .is_some_and(|m| asserted_clause_ending(&tail[m.end()..]))
 }
 
 fn asks_about_next_action(statement: &str) -> bool {
