@@ -206,6 +206,22 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             "共有フォルダーにCSVを置き、各自で見られますが、閲覧権限の管理が必要です。",
             Ok(()),
         ),
+        (
+            "共有フォルダーにCSVを置かずに、各自で見られますが、閲覧権限の管理が必要です。",
+            Err("B案"),
+        ),
+        (
+            "CSVを共有フォルダーに、置かず、各自で見られますが、閲覧権限の管理が必要です。",
+            Err("B案"),
+        ),
+        (
+            "CSVを共有フォルダーに、置き、各自で見られますが、閲覧権限の管理が必要です。",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置いて、各自で見られますが、閲覧権限の管理が必要です。",
+            Ok(()),
+        ),
     ] {
         let actual = check_comparison(
             &EXAMPLE_OPTIONS.replace(original_statement, statement),
@@ -1416,6 +1432,46 @@ fn comparison_checks_attribute_recommendations_to_their_speaker() {
             "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚はA案を勧めましたが、\n僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
             Ok(()),
         ),
+        (
+            "結論は\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "結論は\r\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "結論は\n来週から使いたいので、僕はB案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "それでは\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "それでは\r\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "それでは\n\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "それでは\n僕は来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚も\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚も来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
     ] {
         let actual = check_comparison(EXAMPLE_OPTIONS, decision);
         if actual != expected {
@@ -1500,10 +1556,8 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let folder = r"共有フォルダー?には?";
     let separator = r"[\p{Zs}\t]*、?[\p{Zs}\t]*";
     let placement = format!(r"(?:{folder}{separator}CSVを|CSVを{separator}{folder}){separator}");
-    if matches(
-        b,
-        &format!(r"{placement}置(?:きません|かない|かず){clause_end}"),
-    ) {
+    let negative_placement = r"置(?:きません|か(?:ない|ず(?:に)?))";
+    if matches(b, &format!(r"{placement}{negative_placement}{clause_end}")) {
         return Err("B案");
     }
     for (text, pattern, meaning) in [
@@ -1572,7 +1626,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     );
     let (boundaries, writer_prefix, speaker) = writer_patterns();
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
-    let topic_only = Regex::new(r"\A[\p{L}\p{N}・ー]+(?:は|が)、?\z").unwrap();
+    let topic_only = Regex::new(r"\A[\p{L}\p{N}・ー]+[はがも]、?\z").unwrap();
     let recommendation_end = [reason_first, proposal_first]
         .into_iter()
         .filter_map(|pattern| {
@@ -1607,6 +1661,14 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     Ok(())
 }
 
+// These phrases introduce the recommendation without naming a speaker.
+fn is_recommendation_intro(text: &str) -> bool {
+    matches!(
+        text.trim_end_matches('、'),
+        "結論から言うと" | "それでは" | "結論は"
+    )
+}
+
 fn starts_writer_recommendation(
     before: &str,
     named_writer: bool,
@@ -1627,10 +1689,12 @@ fn starts_writer_recommendation(
                 .then_some(&sentence[index + 1..])
         })
         .unwrap_or(sentence);
-    let follows_topic_line =
-        lead_in.trim_start().contains('\n') && topic_only.is_match(lead_in.trim());
+    let follows_topic_line = lead_in.trim_start().contains('\n')
+        && !is_recommendation_intro(lead_in.trim())
+        && topic_only.is_match(lead_in.trim());
     let lead_in = lead_in.trim();
-    matches!(lead_in, "" | "結論から言うと、")
+    lead_in.is_empty()
+        || is_recommendation_intro(lead_in)
         || (named_writer
             && (follows_topic_line
                 || boundaries
