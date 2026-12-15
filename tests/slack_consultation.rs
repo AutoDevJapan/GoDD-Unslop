@@ -178,6 +178,8 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
         ("共有フォルダーにはCSVを置きます", Ok(())),
         ("CSVを共有フォルダーに置きません", Err("B案")),
         ("CSVを共有フォルダーに置きます", Ok(())),
+        ("CSVを共有フォルダーに置かない", Err("B案")),
+        ("共有フォルダーにはCSVを置かない", Err("B案")),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -1321,6 +1323,26 @@ fn comparison_checks_attribute_recommendations_to_their_speaker() {
             "僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
             Ok(()),
         ),
+        (
+            "結論から言うと、来週から使いたいので、僕はB案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は、\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は、来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は、\r\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "僕は、\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
     ] {
         let actual = check_comparison(EXAMPLE_OPTIONS, decision);
         if actual != expected {
@@ -1405,7 +1427,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let folder = r"共有フォルダー?には?";
     let space = r"[\p{Zs}\t]*";
     let placement = format!(r"(?:{folder}{space}CSVを|CSVを{space}{folder}){space}");
-    if matches(b, &format!(r"{placement}置きません{clause_end}")) {
+    if matches(b, &format!(r"{placement}置(?:きません|かない){clause_end}")) {
         return Err("B案");
     }
     for (text, pattern, meaning) in [
@@ -1478,13 +1500,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
             let regex = Regex::new(&pattern).unwrap();
             regex
                 .find_iter(&decision)
-                .filter(|found| {
-                    // A reason or proposal inside someone else's statement cannot start here.
-                    decision[..found.start()]
-                        .rsplit(['。', '？', '?', '\n'])
-                        .next()
-                        .is_some_and(|prefix| prefix.trim().is_empty())
-                })
+                .filter(|found| starts_writer_recommendation(&decision[..found.start()]))
                 .last()
                 .map(|found| found.end())
         })
@@ -1500,6 +1516,20 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         return Err("B案で進めてよいか");
     }
     Ok(())
+}
+
+fn starts_writer_recommendation(before: &str) -> bool {
+    let sentence = before.rsplit(SENTENCE_ENDS).next().unwrap_or_default();
+    // A line break after a comma keeps the introductory phrase attached.
+    let lead_in = sentence
+        .rmatch_indices('\n')
+        .find_map(|(index, _)| {
+            let previous_line = sentence[..index].rsplit('\n').next().unwrap_or_default();
+            (!previous_line.trim_end().ends_with('、')).then_some(&sentence[index + 1..])
+        })
+        .unwrap_or(sentence)
+        .trim();
+    matches!(lead_in, "" | "結論から言うと、")
 }
 
 const METHOD_NAMES: &str = r"A案|メール添付|B案|共有フォルダー?|C案|ダッシュボード";
