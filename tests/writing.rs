@@ -1215,6 +1215,48 @@ fn leading_action_follows_the_receipt_topic_through_pauses_and_questions() {
 }
 
 #[test]
+fn leading_action_checks_the_predicate_of_the_same_received_message() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    let check = "という問い合わせがあった、ということでその問い合わせがあったかを調べたところ、";
+    let notice = |outcome: &str| {
+        format!("{ADDITIONAL_NOTICE}{request}{check}{outcome}次はどなたに送ればよいでしょうか？")
+    };
+
+    for receipt in ["届いていて", "受け取っていて", "受領していて"] {
+        let text = notice(&format!(
+            "確かに届いていましたが、別のメールも{receipt}、それは元の問い合わせではありませんでした。"
+        ));
+        assert_leading_action_count(&text, 0);
+        let original_pending = notice(&format!(
+            "確かに届いていましたが、別のメールも{receipt}、それは別件でしたが、元の問い合わせが届いたかはまだ分かりません。"
+        ));
+        assert_leading_action_count(&original_pending, 1);
+    }
+
+    for pause in ["", "、"] {
+        let unknown = notice(&format!(
+            "届いていましたが、届いたものは{pause}同じ問い合わせかまだ分かりません。"
+        ));
+        assert_leading_action_count(&unknown, 1);
+        let confirmed = notice(&format!(
+            "届いていましたが、同じ問い合わせかは未確認でしたので照合し、それは{pause}同じ問い合わせだと確認しました。"
+        ));
+        assert_leading_action_count(&confirmed, 0);
+        let other_mail = notice(&format!(
+            "確かに届いていましたが、別のメールを受け取っていて、そのメールは{pause}同じ問い合わせかまだ分かりません。"
+        ));
+        assert_leading_action_count(&other_mail, 0);
+    }
+
+    for receipt in ["受け取ったら共有する予定で", "受領しておらず"] {
+        let text = notice(&format!(
+            "届いていましたが、別のメールも{receipt}、同じ問い合わせかはまだ確認できていません。"
+        ));
+        assert_leading_action_count(&text, 1);
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [

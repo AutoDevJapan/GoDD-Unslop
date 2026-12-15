@@ -1015,15 +1015,18 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let reference_kind = r"同じ|この|その|元の";
         let message = format!(r"{RECEIPT_MESSAGE}|件");
         let reference = format!(r"(?P<reference_kind>{reference_kind})\s*(?P<reference>{message})");
-        let implicit_subject = format!(r"(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]");
+        let receiving_past = r"(?:受け取(?:った|りました)|受領し(?:た|ました))";
+        let implicit_subject =
+            format!(r"(?:(?:{receipt_verb}|{receiving_past})\s*(?:の|もの)|それ)[はが]");
+        let subject = format!(
+            r"(?:(?P<subject_kind>{reference_kind})\s*(?P<subject_reference>{message})[はがも]
+                |{implicit_subject})"
+        );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
         let different_receipt = format!(r"{other}(?:でした|です|だった|だ)");
         let identity_denial = format!(
             r"(?:では|じゃ)(?:ありません(?:でした)?|なかった|ない(?:です)?
                 |なく{separator}{different_receipt})"
-        );
-        let identity_mismatch = format!(
-            r"(?:{different_receipt}|(?:{reference_kind})\s*(?:{message}){identity_denial})"
         );
         // Time and place adjuncts can come between a marked subject and its verb.
         // Keep the search within that predicate, before any other marked subject.
@@ -1038,9 +1041,26 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             r"(?:{receipt_verb}|(?:届いて|来て)おり(?:ました|ます)
                 |(?P<arrival_link>(?:届いて|来て)(?:いて|おり)|届き|あり))"
         );
+        let receiving_stem = r"(?:受け取って|受領して)";
+        let other_reception = format!(
+            r"(?:{receiving_past}|{receiving_stem}(?:い(?:る|た|ます|ました)|おり(?:ます|ました))
+                |(?P<receiving_link>{receiving_stem}(?:いて|おり)?|受け取り|受領し))"
+        );
         let negative = r"(?:ません(?:でした)?|なかった|ない)";
         let completed =
             format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
+        let uncertain = format!(
+            r"(?:なの|の)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
+                (?:
+                    確認(?:(?:できて|して|されて)い|でき){negative}
+                    | (?:分か|わか)(?:りません(?:でした)?|らなかった|らない)
+                    | (?:未確認|確認中|不明)(?:でした|です)?
+                )"
+        );
+        let confirmed_identity =
+            format!(r"(?:だ|である)と{separator}{completed}|でした|です|だった|だ");
+        // The comparison is part of the predicate when a subject precedes it.
+        let comparison = format!(r"(?:{reference_kind})\s*(?:{message}){separator}");
         regex::Regex::new(&format!(
             r"(?x)\A{separator}
                 (?:(?:実は|実際は|(?:照合し|確認し|調べ|確かめ)て){separator})?
@@ -1049,24 +1069,22 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                         (?:(?:別の|追加の|他の|別件の)\s*|{other_origin})
                             (?P<other_topic>{RECEIPT_MESSAGE})
                         | (?P<other_case>別件)
-                    ){separator}[はがも]{separator}{adjuncts}{other_arrival}
-                    | {implicit_subject}{separator}{identity_mismatch}
+                    ){separator}
+                        (?:[はがも]{separator}{adjuncts}{other_arrival}
+                            |[はもを]{separator}{adjuncts}{other_reception})
+                    | {subject}{separator}
+                        (?:{different_receipt}
+                            | {comparison}(?:{identity_denial}|{uncertain}
+                                |(?P<identified>{confirmed_identity}))
+                        )
                     | {different_receipt}
                     | {reference}{separator}
                         (?:
-                            (?:[はがも]{separator}{adjuncts}{receipt_verb}{separator})?
-                                (?:なの|の)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
-                            (?:
-                                確認(?:(?:できて|して|されて)い|でき){negative}
-                                | (?:分か|わか)(?:りません(?:でした)?|らなかった|らない)
-                                | (?P<nominal_status>未確認|確認中|不明)(?P<copula>でした|です)?
-                            )
+                            (?:[はがも]{separator}{adjuncts}{receipt_verb}{separator})?{uncertain}
                             | [はがも]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
                             | {identity_denial}
-                            | [はがも]{separator}{identity_mismatch}
                             | (?P<confirmed>
-                                (?:だ|である)と{separator}{completed}
-                                | でした|です|だった|だ
+                                {confirmed_identity}
                                 | [はがも]{separator}{adjuncts}{receipt_verb}
                                     (?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?
                             )
@@ -1092,10 +1110,11 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let ending = rest[matched.end()..].trim_start();
         let topic_only =
             clause.name("topic_only").is_some() || clause.name("implicit_topic_only").is_some();
-        let arrival_link = clause.name("arrival_link").is_some();
+        let receipt_link =
+            clause.name("arrival_link").is_some() || clause.name("receiving_link").is_some();
         let after_comma = ending.strip_prefix(RECEIPT_COMMAS);
         let questioned = !topic_only && after_comma.is_some_and(asks_about_stated_receipt);
-        let linked_arrival = !questioned && arrival_link && pattern.is_match(ending);
+        let linked_receipt = !questioned && receipt_link && pattern.is_match(ending);
 
         // が after a finite predicate starts a clause without a comma.
         // A continuing arrival form needs a recognizable clause after it.
@@ -1104,23 +1123,22 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             after_receipt_separator(trim_receipt_pause(ending))
         } else if questioned {
             ""
-        } else if linked_arrival {
+        } else if linked_receipt {
             ending
         } else {
             ending
                 .strip_prefix('が')
-                .filter(|_| !arrival_link)
+                .filter(|_| !receipt_link)
                 .unwrap_or_else(|| after_receipt_separator(ending))
         };
 
-        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none()
-            || clause
-                .name("confirmed")
-                .is_some_and(|m| m.as_str().ends_with("確認済み"));
+        let nominal = ["未確認", "確認中", "不明", "確認済み"]
+            .iter()
+            .any(|status| matched.as_str().ends_with(status));
         let asserted = !questioned
             && (after_comma.is_some()
-                || linked_arrival
-                || !arrival_link && asserted_result_ending(ending, nominal));
+                || linked_receipt
+                || !receipt_link && asserted_result_ending(ending, nominal));
 
         if let Some(other) = clause
             .name("other_topic")
@@ -1132,9 +1150,17 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             continue;
         }
 
-        let about_original = if let Some(reference) = clause.name("reference") {
+        // A named comparison in the predicate does not replace the subject.
+        let about_original = if let Some(reference) = clause
+            .name("subject_reference")
+            .or_else(|| clause.name("reference"))
+        {
             let reference = reference.as_str();
-            let scope = match clause.name("reference_kind").map(|m| m.as_str()) {
+            let kind = clause
+                .name("subject_kind")
+                .or_else(|| clause.name("reference_kind"))
+                .map(|m| m.as_str());
+            let scope = match kind {
                 Some("元の") => true,
                 Some("同じ") => other_topic.is_none(),
                 _ => other_topic.is_none_or(|other| other != reference && reference != "件"),
@@ -1146,7 +1172,9 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         if about_original && (topic_only || asserted || questioned) {
             other_topic = None;
             if !topic_only {
-                status = if asserted && clause.name("confirmed").is_some() {
+                let confirmed =
+                    clause.name("confirmed").is_some() || clause.name("identified").is_some();
+                status = if asserted && confirmed {
                     ReceiptCheck::Confirmed
                 } else {
                     ReceiptCheck::Pending
