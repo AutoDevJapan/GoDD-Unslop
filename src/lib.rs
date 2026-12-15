@@ -843,7 +843,25 @@ fn asserts_quotative_consequence(tail: &str) -> bool {
         return false;
     };
     let statement = first_clause.trim_end_matches(['。', '！', '!']).trim_end();
-    !statement.is_empty() && !statement.ends_with(['？', '?', 'か'])
+    // A check of the quote can be followed by an action in the same sentence.
+    // Exclude causal から from the interrogative か branch.
+    static VERIFICATION_OR_CONDITION: OnceLock<regex::Regex> = OnceLock::new();
+    let unconfirmed = VERIFICATION_OR_CONDITION.get_or_init(|| {
+        regex::Regex::new(
+            r"(?x)\A(?:念のため[\s、，,]*)?(?:
+                間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
+                | 合って(?:いれば|いたら|いる(?:なら|場合))
+                | (?:
+                    間違い(?:\s*[がは])?\s*(?:ない|なかった|ありません)
+                    | 合って(?:いる|いた|います)
+                )\s*か(?:[^ら]|\z)
+            )",
+        )
+        .expect("constant quote verification and condition pattern")
+    });
+    !statement.is_empty()
+        && !statement.ends_with(['？', '?', 'か'])
+        && !unconfirmed.is_match(statement)
 }
 
 fn confirms_receipt_fact(fact: &str) -> bool {

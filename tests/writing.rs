@@ -583,6 +583,37 @@ fn leading_action_distinguishes_confirmed_receipt_consequences_from_conditions()
 }
 
 #[test]
+fn leading_action_keeps_requests_before_a_receipt_verification() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for (ending, expected) in [
+        ("間違いないか、担当者に確認します。", 1),
+        ("念のため間違いないか、担当者に確認します。", 1),
+        ("間違いがないかどうか担当者に確認します。", 1),
+        ("合っているか、担当者に確認します。", 1),
+        ("間違いないから、関係者に共有します。", 0),
+        ("共有します。次はどなたに送りますか？", 0),
+    ] {
+        let text =
+            format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
+fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for (ending, expected) in [
+        ("間違いなければ、こちらから連絡します。", 1),
+        ("間違いがなかったらこちらから連絡します。", 1),
+        ("支障がなければ、関係者に共有します。", 0),
+    ] {
+        let text =
+            format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
+        assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
 fn leading_action_uses_only_unprotected_sentence_punctuation() {
     let question = "夕方までに申込書を確認してもらえますか？";
     let report = "と担当者からメールが届きました。";
