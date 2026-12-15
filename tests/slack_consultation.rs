@@ -279,6 +279,119 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             "同僚は「共有フォルダーにCSVを置きます」と提案しました",
             Err("B案"),
         ),
+        (
+            "共有フォルダーにCSVを置きません。共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は共有フォルダーにCSVを置きます",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。「共有フォルダーにCSVを置きます」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。「共有フォルダーにCSVを置きます」と僕が決めました。",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。「共有フォルダーにCSVを置きます」と同僚が決めました。",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」と決めました。",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」と決めました\r\n僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」と決めました\r\n置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。最終的に置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。やはり、置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nやはり、置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n> 共有フォルダーにCSVを置きません。\r\n",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\n共有フォルダーにCSVを置きます",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました\r\n\r\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました\n\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました。\r\n\r\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました\r\n置きません",
+            Err("B案"),
+        ),
+        (
+            "僕は共有フォルダーにCSVを置きません。同僚の案では、共有フォルダーにCSVを置きます",
+            Err("B案"),
+        ),
+        (
+            "僕は共有フォルダーにCSVを置きません。同僚は「共有フォルダーにCSVを置きます。」と提案しました",
+            Err("B案"),
+        ),
+        (
+            "僕は共有フォルダーにCSVを置きません。やはり僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        ("共有フォルダーにCSVを置きます。僕は置きません", Err("B案")),
+        (
+            "共有フォルダーにCSVを置きます。同僚は共有フォルダーにCSVを置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は、共有フォルダーにCSVを置きませんが、僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\n僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\n僕は共有フォルダーにCSVを置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は最終的に、置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\n> 共有フォルダーにCSVを置きます。\n\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました \r\n \t\r\n置きません",
+            Ok(()),
+        ),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -1634,6 +1747,10 @@ fn comparison_checks_attribute_recommendations_to_their_speaker() {
             Ok(()),
         ),
         (
+            "まずは、\r\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
             "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\r\n僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
             Ok(()),
         ),
@@ -1753,8 +1870,12 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let clause_end = r"(?:[。！？、]|\r?\n|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
     let (boundaries, writer_prefix, speaker) = writer_patterns();
-    let placement_text = speaker_decision_text(b, &boundaries, &speaker);
-    if !keeps_shared_csv_placement(&placement_text, clause_end) {
+    let placement_body = b.trim_start().trim_start_matches('*');
+    let placement_body = placement_body
+        .strip_prefix(['は', '：', ':'])
+        .unwrap_or(placement_body);
+    let placement_text = speaker_decision_text(placement_body, &boundaries, &speaker);
+    if !keeps_shared_csv_placement(&placement_text, clause_end, &boundaries, &speaker) {
         return Err("B案");
     }
     if !c.contains("ダッシュボード") {
@@ -1826,7 +1947,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     );
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
     // In these fixtures a standalone topic carries over a soft line break.
-    let speaker_topic = Regex::new(r"\A[\p{L}\p{N}・ー]+[はがも]、?\z").unwrap();
+    let speaker_topic = Regex::new(SPEAKER_TOPIC).unwrap();
     let recommendation_end = [reason_first, proposal_first]
         .into_iter()
         .filter_map(|pattern| {
@@ -1861,8 +1982,13 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     Ok(())
 }
 
-// Follow placement statements in order, within the fixed B option.
-fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
+// Track the latest writer's decision. An omitted object only inherits within one paragraph.
+fn keeps_shared_csv_placement(
+    option: &str,
+    clause_end: &str,
+    boundaries: &Regex,
+    speaker: &Regex,
+) -> bool {
     let folder = r"共有フォルダー?(?:に|へ)は?";
     let csv = r"CSV[をは]";
     let separator = r"[\p{Zs}\t]*、?[\p{Zs}\t]*";
@@ -1870,23 +1996,31 @@ fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
     let affirmative = r"置(?:きます|く(?:ようにします|方針です|予定です)?|いて|き)";
     let negative = r"置(?:き(?:ません|たくありません)|く予定はありません|か(?:ない(?:ようにします|予定です)?|ず(?:に)?))";
     let statement = Regex::new(&format!(
-        r"(?<placement>{placement})(?:{affirmative}|(?<negative>{negative})){clause_end}|{negative}{clause_end}"
+        r"(?:(?<placement>{placement})(?:{affirmative}|(?<negative>{negative}))|{negative}){clause_end}"
     ))
     .unwrap();
 
     let mut places_csv = false;
     let paragraph_break = Regex::new(r"\r?\n[\p{Zs}\t]*\r?\n").unwrap();
+    let speaker_topic = Regex::new(SPEAKER_TOPIC).unwrap();
     for paragraph in paragraph_break.split(option) {
-        let mut placement_in_paragraph = false;
-        for found in statement.captures_iter(paragraph) {
-            if found.name("placement").is_some() {
-                placement_in_paragraph = true;
-                places_csv = found.name("negative").is_none();
-            } else if placement_in_paragraph {
-                let start = found.get(0).unwrap().start();
-                let lead_in = paragraph[..start].rsplit(['。', '\n']).next().unwrap();
-                if is_placement_continuation(lead_in) {
-                    places_csv = false;
+        let mut current_placement = false;
+        for sentence in paragraph.split(SENTENCE_ENDS) {
+            for (clause, concessive) in comparison_clauses(sentence, boundaries) {
+                if concessive {
+                    continue;
+                }
+                for found in statement.captures_iter(clause) {
+                    let lead_in = &clause[..found.get(0).unwrap().start()];
+                    if !is_writer_placement(lead_in, speaker, &speaker_topic) {
+                        continue;
+                    }
+                    if found.name("placement").is_some() {
+                        current_placement = true;
+                        places_csv = found.name("negative").is_none();
+                    } else if current_placement {
+                        places_csv = false;
+                    }
                 }
             }
         }
@@ -1894,9 +2028,25 @@ fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
     places_csv
 }
 
-fn is_placement_continuation(prefix: &str) -> bool {
-    let prefix = prefix.trim().trim_end_matches('、').trim_end();
-    prefix.is_empty() || prefix == "やはり"
+fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> bool {
+    let (earlier_lines, current_line) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
+    let current_line = current_line
+        .trim()
+        .trim_start_matches("やはり")
+        .trim_start_matches(['、', ' '])
+        .trim_end_matches('、')
+        .trim_end();
+    let Some(identity) = speaker.captures(current_line) else {
+        return false;
+    };
+    if identity.name("writer").is_some() {
+        return true;
+    }
+    earlier_lines
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_none_or(|line| !speaker_topic.is_match(line.trim()) || speaker.is_match(line.trim()))
 }
 
 // These phrases introduce the recommendation without naming a speaker.
@@ -1984,8 +2134,9 @@ impl WriterChoice {
     }
 }
 
+const SPEAKER_TOPIC: &str = r"\A[\p{L}\p{N}・ー]+[はがも]、?\z";
 const SENTENCE_ENDS: [char; 3] = ['。', '？', '?'];
-const WRITER_SUBJECT: &str = r"[私僕][はが][、\s]*";
+const WRITER_SUBJECT: &str = r"[私僕][はが]";
 const DECISION_MODIFIERS: &str = r"(?:(?:今回は?|改めて|最終的に)[、\s]*)*";
 const CLAUSE_BOUNDARY: &str = r"(?:(?<predicate>ます|ました|ません|です|でした)が|としても)、";
 
@@ -2014,7 +2165,8 @@ fn without_markdown_quotes(text: &str) -> String {
     for (event, range) in Parser::new(text).into_offset_iter() {
         if matches!(event, Event::Start(Tag::BlockQuote(_))) && range.start >= copied_until {
             visible.push_str(&text[copied_until..range.start]);
-            visible.push('\n');
+            // The quote separates the surrounding paragraphs.
+            visible.push_str("\n\n");
             copied_until = range.end;
         }
     }
@@ -2025,7 +2177,7 @@ fn without_markdown_quotes(text: &str) -> String {
 fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> String {
     let text = without_markdown_quotes(text);
     let quote_attribution = Regex::new(&format!(
-        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?(?<action>決めました|伝えました)(?:。|[\p{{Zs}}\t]*(?:\r?\n|\z))"
+        r"\A[、\p{{Zs}}\t]*と[、\p{{Zs}}\t]*(?<writer>{WRITER_SUBJECT}[、\p{{Zs}}\t]*)?(?<action>決めました|伝えました)(?:。|(?<layout>[\p{{Zs}}\t]*(?:\r?\n|\z)))"
     ))
     .unwrap();
     let mut visible = String::with_capacity(text.len());
@@ -2075,7 +2227,10 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
             }
             visible.push_str(quoted);
             visible.push('。');
-            copied_until += attribution.get(0).unwrap().end();
+            // Preserve the original line break after the attribution, including blank lines.
+            copied_until += attribution
+                .name("layout")
+                .map_or(attribution.get(0).unwrap().end(), |layout| layout.start());
         } else {
             visible.push(opener);
             visible.push(ch);
@@ -2092,7 +2247,7 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
 fn writer_patterns() -> (Regex, String, Regex) {
     let boundaries = Regex::new(CLAUSE_BOUNDARY).unwrap();
     let writer_prefix =
-        format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}){DECISION_MODIFIERS})?");
+        format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}[、\s]*){DECISION_MODIFIERS})?");
     let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
     (boundaries, writer_prefix, speaker)
 }
