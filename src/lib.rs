@@ -954,7 +954,10 @@ fn asserted_receipt_result(
 ) -> bool {
     let ending = sentence[predicate.end()..].trim_start();
     if let Some(continuation) = ending.strip_prefix('が') {
-        return !retracts_receipt_confirmation(continuation, topic);
+        return matches!(
+            receipt_check_after_contrast(continuation, topic),
+            ReceiptCheck::Confirmed
+        );
     }
     asserted_result_ending(ending, predicate.as_str().ends_with("確認済み"))
 }
@@ -967,50 +970,104 @@ fn asserted_result_ending(ending: &str, nominal: bool) -> bool {
                 .is_some_and(asserted_causal_continuation)
 }
 
-fn retracts_receipt_confirmation(continuation: &str, topic: Option<&str>) -> bool {
-    // Check for a correction to this receipt within the same sentence.
-    // A separate subject can explain what happened next.
+fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> ReceiptCheck {
     let sentence = continuation
         .split_inclusive(['。', '！', '？', '!', '?'])
         .next()
         .unwrap_or_default();
-    static RECEIPT_CORRECTION: OnceLock<regex::Regex> = OnceLock::new();
-    let correction = RECEIPT_CORRECTION.get_or_init(|| {
+    static RECEIPT_CONTINUATION: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = RECEIPT_CONTINUATION.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let receipt_verb = receipt_check_verb_pattern();
-        let reference = format!(r"(?:同じ|この|その|元の)\s*(?P<reference>{RECEIPT_MESSAGE}|件)");
+        let reference = format!(
+            r"(?P<reference_kind>同じ|この|その|元の)\s*(?P<reference>{RECEIPT_MESSAGE}|件)"
+        );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
         let negative = r"(?:ません(?:でした)?|なかった|ない)";
+        let completed =
+            format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
         regex::Regex::new(&format!(
-            r"(?x)(?:\A|[、，,])\s*(?:(?:実は|実際は){separator})?
+            r"(?x)(?:\A|[、，,]|ので){separator}
+                (?:(?:実は|実際は|(?:照合し|確認し|調べ|確かめ)て){separator})?
                 (?:
-                    (?:(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]{separator})?
+                    (?:(?:別の|追加の|他の|別件の)\s*(?P<other_topic>{RECEIPT_MESSAGE})
+                        | (?P<other_case>別件)){separator}[はがもを]
+                    | (?:(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]{separator})?
                         {other}(?:でした|です|だった|だ)
                     | {reference}{separator}
                         (?:
-                            (?:なの)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
+                            (?:[はがも]{separator}{receipt_verb}{separator})?
+                                (?:なの|の)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
                             (?:
                                 確認(?:(?:できて|して|されて)い|でき){negative}
+                                | (?:分か|わか)(?:りません(?:でした)?|らなかった|らない)
                                 | (?P<nominal_status>未確認|確認中|不明)(?P<copula>でした|です)?
                             )
-                            | [はが]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
+                            | [はがも]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
                             | (?:では|じゃ)(?:ありません(?:でした)?|なかった|ない(?:です)?)
+                            | (?P<confirmed>
+                                (?:だ|である)と{separator}{completed}
+                                | でした|です|だった|だ
+                                | [はがも]{separator}{receipt_verb}
+                                    (?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?
+                            )
+                            | (?P<topic_only>[はがもを])
                         )
                 )",
         ))
-        .expect("constant receipt correction pattern")
+        .expect("constant receipt continuation pattern")
     });
-    correction.captures_iter(sentence).any(|clause| {
-        let same_topic = clause
-            .name("reference")
-            .is_none_or(|m| m.as_str() == "件" || topic.is_none_or(|topic| m.as_str() == topic));
-        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none();
-        same_topic
-            && clause.get(0).is_some_and(|m| {
-                let ending = sentence[m.end()..].trim_start();
-                ending.starts_with(['、', '，', ',']) || asserted_result_ending(ending, nominal)
-            })
-    })
+
+    // Keep the original receipt's status separate from the most recent topic.
+    // Only a completed statement about that receipt can update its status.
+    let mut status = ReceiptCheck::Confirmed;
+    let mut other_topic = None;
+    for clause in pattern.captures_iter(sentence) {
+        if let Some(other) = clause
+            .name("other_topic")
+            .or_else(|| clause.name("other_case"))
+        {
+            other_topic = Some(other.as_str());
+            continue;
+        }
+
+        let about_original = if let Some(reference) = clause.name("reference") {
+            let reference = reference.as_str();
+            let scope = match clause.name("reference_kind").map(|m| m.as_str()) {
+                Some("元の") => true,
+                Some("同じ") => other_topic.is_none(),
+                _ => other_topic.is_none_or(|other| other != reference && reference != "件"),
+            };
+            scope && topic.is_none_or(|t| t == reference || reference == "件")
+        } else {
+            other_topic.is_none()
+        };
+        if !about_original {
+            continue;
+        }
+        if clause.name("topic_only").is_some() {
+            other_topic = None;
+            continue;
+        }
+
+        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none()
+            || clause
+                .name("confirmed")
+                .is_some_and(|m| m.as_str().ends_with("確認済み"));
+        let asserted = clause.get(0).is_some_and(|m| {
+            let ending = sentence[m.end()..].trim_start();
+            ending.starts_with(['、', '，', ',']) || asserted_result_ending(ending, nominal)
+        });
+        if asserted {
+            other_topic = None;
+            status = if clause.name("confirmed").is_some() {
+                ReceiptCheck::Confirmed
+            } else {
+                ReceiptCheck::Pending
+            };
+        }
+    }
+    status
 }
 
 fn asks_about_next_action(statement: &str) -> bool {
