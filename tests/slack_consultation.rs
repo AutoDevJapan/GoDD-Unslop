@@ -956,6 +956,52 @@ fn comparison_checks_respect_attribution_questions_and_withdrawals() {
     ]);
 }
 
+#[test]
+fn comparison_checks_keep_the_writers_choice_after_a_reported_question() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますか、と聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。「B案にしますか」と聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "同僚はA案にしますが、「B案は選びません」と僕が決めました。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。A案は選びませんか、と同僚に聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか、と聞かれました。B案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか、と聞かれました。A案は選びません。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にしますかと聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にしますか？と同僚に聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ]);
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1241,6 +1287,12 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     let writer_prefix =
         format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}){DECISION_MODIFIERS})?");
     let attributed = speaker_decision_text(after_recommendation, &boundaries, &writer_prefix);
+    let reported_question = Regex::new(
+        r"か[？?]?(?<report>[、 \t]*と[、 \t]*(?:[^、。！？?\s]+に[、 \t]*)?聞かれました)",
+    )
+    .unwrap();
+    // Keep a reported question's punctuation inside its clause.
+    let attributed = reported_question.replace_all(&attributed, "か${report}");
     let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
@@ -1293,7 +1345,11 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), &boundaries)
         {
             let implicit_writer = std::mem::take(&mut writer_continues);
-            if concessive {
+            if concessive
+                || reported_question
+                    .find(clause)
+                    .is_some_and(|report| report.end() == clause.len())
+            {
                 continue;
             }
             if implicit_writer && undecided.is_match(clause) {
