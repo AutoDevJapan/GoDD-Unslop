@@ -1077,12 +1077,16 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             format!(r"{quoted_identity}{separator}{completed}|でした|です|だった|だ");
         // The comparison is part of the predicate when a subject precedes it.
         let comparison = format!(r"(?:{reference_kind})\s*(?:{message}){separator}");
-        // A first-person subject identifies the reporter without changing the receipt topic.
+        // Read the reporter and review lead-in before deciding what the receipt clause asserts.
         let writer = r"(?:私|わたし|わたくし)[はがも]";
-        let introduction = r"実は|実際は|念のため(?:に)?|(?:照合し|確認し|調べ|確かめ)て";
+        let introduction = r"実は|実際は|念のため(?:に)?";
+        let manner = r"よく|詳しく|改めて";
+        let review = format!(
+            r"(?:(?:{manner}){separator})?(?:見(?:ると|て)|(?:照合し|確認し|調べ|確かめ)て)"
+        );
         regex::Regex::new(&format!(
             r"(?x)\A{separator}
-                (?:(?:{writer}|{introduction}){separator})*
+                (?:(?:{writer}|{introduction}|{review}){separator})*
                 (?:
                     (?:
                         (?:(?:別の|追加の|他の|別件の)\s*|{other_origin})
