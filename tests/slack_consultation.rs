@@ -1134,6 +1134,57 @@ fn comparison_checks_distinguish_ask_reports_and_causal_follow_ups() {
     ]);
 }
 
+#[test]
+fn comparison_checks_keep_report_continuations_on_the_same_line() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました　ので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました　ので、僕はA案を選びません。A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました ので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました ので、僕はA案を選びません。A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\nので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました。ので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にしますか？\r\nと同僚から聞かれました。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれましたので、\nB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\tので、　僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ]);
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1423,7 +1474,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         r"(?<question>か|「」|『』)[？?]?",
         r"(?<report>[、 \t]*と[、 \t]*(?:[^、。！？!?\s]+(?:に|から)[、 \t]*)?",
         r"(?:聞かれ|尋ねられ)(?:ました|た))",
-        r"(?<continuation>[ \t]*(?:ので|ため)[、 \t]*)?",
+        r"(?<continuation>[\p{Zs}\t]*(?:ので|ため)[、\p{Zs}\t]*)?",
     ))
     .unwrap();
     // A reported question's punctuation does not end the writer's sentence.
@@ -1493,7 +1544,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
                 let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
                     || selection.is_match(clause);
                 (
-                    clause[continuation.end()..].trim_start(),
+                    &clause[continuation.end()..],
                     implicit_writer && writer_in_report,
                 )
             } else {
