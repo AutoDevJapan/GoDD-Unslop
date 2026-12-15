@@ -1323,7 +1323,17 @@ fn leading_action_keeps_receipt_and_verification_when_the_writer_is_explicit() {
     let notice = |outcome: &str| format!("{ADDITIONAL_NOTICE}{request}{check}{outcome}");
     let unchecked = "それは同じ問い合わせだとは確認できませんでした";
 
-    for writer in ["", "私は", "私は、", "私が", "わたしは"] {
+    for writer in [
+        "",
+        "私は",
+        "私は、",
+        "私が",
+        "私も",
+        "わたしは",
+        "わたしも",
+        "わたくしが",
+        "わたくしも",
+    ] {
         let other_mail = notice(&format!(
             "届いていましたが、{writer}別のメールも受信していて、それは別件でした。"
         ));
@@ -1348,6 +1358,55 @@ fn leading_action_keeps_receipt_and_verification_when_the_writer_is_explicit() {
             "届いていましたが、{writer}別のメールも受信していて、それは別件でしたが、元の問い合わせかはまだ分かっていません。"
         ));
         assert_leading_action_count(&original_pending, 1);
+    }
+}
+
+#[test]
+fn leading_action_keeps_other_receipts_and_quoted_checks_separate() {
+    let start = "追加の対応がありました。申込書を確認してもらえますか？という問い合わせがあった、ということでその問い合わせがあったかを調べたところ、";
+    for (outcome, expected) in [
+        (
+            "届いていましたが、私も別のメールを受信していて、それは別件でした。",
+            0,
+        ),
+        (
+            "届いていましたが、それは同じ問い合わせだとは確認できませんでしたので、照合し、わたくしが同じ問い合わせだと確認しました。",
+            0,
+        ),
+        (
+            "届いていましたが、私も同じ問い合わせだとは確認できませんでした。",
+            1,
+        ),
+        (
+            "届いていましたが、担当者も別のメールを受信していて、元の問い合わせかどうかはまだ分かっていません。",
+            1,
+        ),
+        (
+            "届いていましたが、私も同じ問い合わせかは未確認でしたので、担当者も別のメールを受信しました。",
+            1,
+        ),
+        (
+            "届いていましたが、私も同じ問い合わせかは未確認でしたので、例文「わたくしが同じ問い合わせだと確認しました」を読みました。",
+            1,
+        ),
+        (
+            "届いていましたが、私も同じ問い合わせだとは確認できませんでした。次はどなたに送ればよいでしょうか？",
+            1,
+        ),
+    ] {
+        let text = format!("{start}{outcome}");
+        let findings = analyze(&text).unwrap().findings;
+        let opening = "追加の対応がありました。";
+        let locations: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .map(|finding| (finding.start.byte, finding.end.byte))
+            .collect();
+        assert_eq!(locations.len(), expected, "{text:?}");
+        assert!(
+            locations.iter().all(|&range| range == (0, opening.len())),
+            "{text:?}"
+        );
     }
 }
 
