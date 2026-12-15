@@ -1002,6 +1002,82 @@ fn comparison_checks_keep_the_writers_choice_after_a_reported_question() {
     ]);
 }
 
+#[test]
+fn comparison_checks_separate_a_reported_question_from_the_following_statement() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますか？と聞かれましたので、補足を共有します。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と聞かれましたので、補足を共有します。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案にしますか？と同僚から聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか、と同僚から聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。「B案にしますか？」と同僚から聞かれましたので、補足を共有します。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか、と同僚に聞かれましたので、補足を共有します。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれましたので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか、と同僚に聞かれたので、僕はA案を選びません。A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案にしますか？この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。同僚はB案にしますか？と聞かれたので、B案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案にしますか？と同僚に聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案にしますか、と同僚から聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案にしますか、と同僚に聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+    ]);
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1215,8 +1291,7 @@ fn comparison_clauses<'a>(
     })
 }
 
-fn speaker_decision_text(text: &str, boundaries: &Regex, writer_prefix: &str) -> String {
-    let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
+fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> String {
     let decision = Regex::new(&format!(
         r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?決めました。"
     ))
@@ -1286,13 +1361,15 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     let boundaries = Regex::new(CLAUSE_BOUNDARY).unwrap();
     let writer_prefix =
         format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}){DECISION_MODIFIERS})?");
-    let attributed = speaker_decision_text(after_recommendation, &boundaries, &writer_prefix);
-    let reported_question = Regex::new(
-        r"か[？?]?(?<report>[、 \t]*と[、 \t]*(?:[^、。！？?\s]+に[、 \t]*)?聞かれました)",
-    )
+    let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
+    let attributed = speaker_decision_text(after_recommendation, &boundaries, &speaker);
+    let reported_question = Regex::new(concat!(
+        r"(?<question>か|「」|『』)[？?]?",
+        r"(?<report>[、 \t]*と[、 \t]*(?:[^、。！？!?\s]+(?:に|から)[、 \t]*)?聞かれ(?:ました|た))",
+    ))
     .unwrap();
-    // Keep a reported question's punctuation inside its clause.
-    let attributed = reported_question.replace_all(&attributed, "か${report}");
+    // A reported question's punctuation does not end the writer's sentence.
+    let attributed = reported_question.replace_all(&attributed, "$question$report");
     let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
@@ -1322,7 +1399,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     // Match the plan and its speaker at the start of each fixture clause.
     let selection = Regex::new(&format!(
         concat!(
-            r"\A(?:(?:「」|『』)と聞かれたので[、\s]*)?{writer_prefix}",
+            r"\A{writer_prefix}",
             r"(?:(?:{methods})から[、\s]*)?",
             r"{alternative}(?<method>{methods})",
             r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|[はを](?:採用し|見送り|選び))",
@@ -1345,13 +1422,24 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), &boundaries)
         {
             let implicit_writer = std::mem::take(&mut writer_continues);
-            if concessive
-                || reported_question
-                    .find(clause)
-                    .is_some_and(|report| report.end() == clause.len())
-            {
+            if concessive {
                 continue;
             }
+            let (clause, implicit_writer) = if let Some(report) = reported_question.find(clause) {
+                // The report leaves the choice alone. Read what follows the causal connector.
+                let Some(following) = clause[report.end()..].trim_start().strip_prefix("ので")
+                else {
+                    continue;
+                };
+                let writer_in_report = speaker.is_match(clause[..report.start()].trim_end())
+                    || selection.is_match(clause);
+                (
+                    following.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace()),
+                    implicit_writer && writer_in_report,
+                )
+            } else {
+                (clause, implicit_writer)
+            };
             if implicit_writer && undecided.is_match(clause) {
                 choice.mark_undecided();
                 continue;
