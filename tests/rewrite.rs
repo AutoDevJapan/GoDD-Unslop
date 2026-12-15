@@ -739,6 +739,34 @@ fn reply_rewrite_preserves_the_heading_path_of_each_retained_table() {
 }
 
 #[test]
+fn reply_rewrite_uses_row_names_even_when_the_description_matches_an_omitted_table() {
+    let header = "| 操作 | 結果 |\n| --- | --- |";
+    let omitted =
+        format!("{header}\n| 変更 | 担当者に内容を確認してもらいます。控えを保管します。 |");
+    for heading in ["", "## 手続き\n\n"] {
+        for separator in ["", "<br>"] {
+            let inquiry = format!(
+                "{header}\n| 照会 | 担当者に内容の確認を依頼します。{separator}控えを保管します。 |"
+            );
+            let original = format!("{heading}{inquiry}\n\n{heading}{omitted}");
+            let answer = format!(
+                "{heading}{}",
+                inquiry.replace(
+                    "担当者に内容の確認を依頼します。",
+                    "担当者に内容を確認してもらいます。",
+                )
+            );
+            let request = json!({"text": original, "question": "照会のとき、何をしますか？"});
+
+            assert_eq!(finish(&request, &answer).unwrap()["rewritten_text"], answer);
+            if !separator.is_empty() {
+                assert!(finish(&request, &answer.replace(separator, "")).is_err());
+            }
+        }
+    }
+}
+
+#[test]
 fn reply_rewrite_can_omit_a_table_with_partially_shared_identifiers() {
     let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
     let online = format!(

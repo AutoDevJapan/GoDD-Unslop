@@ -565,6 +565,35 @@ impl Correspondence {
         Self::unique_pairs(original, rewritten).all(|(source, target)| self.pair(source, target))
     }
 
+    fn match_cues<Key: Ord>(
+        &mut self,
+        original: impl IntoIterator<Item = (Key, usize)>,
+        rewritten: impl IntoIterator<Item = (Key, usize)>,
+        identifies_source: Option<fn(&Key) -> bool>,
+    ) -> bool {
+        let Some(identifies_source) = identifies_source else {
+            return self.match_unique(original, rewritten);
+        };
+        let (original_keys, original_content): (Vec<_>, Vec<_>) = original
+            .into_iter()
+            .partition(|(cue, _)| identifies_source(cue));
+        let (rewritten_keys, rewritten_content): (Vec<_>, Vec<_>) = rewritten
+            .into_iter()
+            .partition(|(cue, _)| identifies_source(cue));
+        if !self.match_unique(original_keys, rewritten_keys) {
+            return false;
+        }
+
+        // Descriptions can be reworded. Use them only for unresolved origins,
+        // and count duplicates across the whole group before proposing pairs.
+        let remaining: Vec<_> = Self::unique_pairs(original_content, rewritten_content)
+            .filter(|&(source, target)| self.targets[source].is_none() && !self.used[target])
+            .collect();
+        remaining
+            .into_iter()
+            .all(|(source, target)| self.pair(source, target))
+    }
+
     fn remaining(&self) -> (Vec<usize>, Vec<usize>) {
         (
             self.targets
@@ -1138,16 +1167,24 @@ enum TableCue<'a> {
     Cell(usize, &'a str),
 }
 
+impl TableCue<'_> {
+    fn identifies_table(&self) -> bool {
+        matches!(self, Self::Header(_) | Self::AnswerKey(..))
+    }
+}
+
 fn table_cues(table: Table<'_>, answer: bool) -> Vec<TableCue<'_>> {
     let header = &table[0];
     let headers = header.cells.as_slice();
-    let key_columns = (answer && answer_identifier_columns(header).next().is_some())
-        .then(|| answer_key_columns(header));
+    let key_columns = answer.then(|| answer_key_columns(header));
     let mut cues = vec![TableCue::Header(headers)];
     for row in &table[1..] {
         cues.push(TableCue::Row(row.cells.as_slice()));
         if let Some(columns) = &key_columns {
-            cues.push(TableCue::AnswerKey(headers, answer_row_key(row, columns)));
+            let key = answer_row_key(row, columns);
+            if key.iter().any(|value| !value.is_empty()) {
+                cues.push(TableCue::AnswerKey(headers, key));
+            }
         }
         cues.extend(row.cells.iter().enumerate().filter_map(|(column, text)| {
             (!text.is_empty()).then_some(TableCue::Cell(column, text.as_ref()))
@@ -1182,7 +1219,7 @@ fn keeps_table_group_breaks(
             .iter()
             .enumerate()
             .map(|(index, table)| (table_cells(table), index)),
-    ) || !matches.match_unique(
+    ) || !matches.match_cues(
         original.iter().enumerate().flat_map(|(index, table)| {
             table_cues(table, answer)
                 .into_iter()
@@ -1193,6 +1230,7 @@ fn keeps_table_group_breaks(
                 .into_iter()
                 .map(move |cue| (cue, index))
         }),
+        answer.then_some(TableCue::identifies_table),
     ) {
         return false;
     }
@@ -1299,9 +1337,10 @@ fn keeps_section_group_breaks(
     // tables using their content at the same path under the heading.
     let answer = check.answer;
     let mut matches = Correspondence::new(original.len(), rewritten.len());
-    if !matches.match_unique(
+    if !matches.match_cues(
         section_cues(original, answer),
         section_cues(rewritten, answer),
+        answer.then_some(|(_, cue)| cue.identifies_table()),
     ) {
         return false;
     }
