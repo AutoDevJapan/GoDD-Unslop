@@ -858,10 +858,10 @@ fn receipt_is_unconfirmed(statement: &str) -> bool {
     let verification = RECEIPT_VERIFICATION.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let factuality = r"(?:本当に|実際に)";
-        let preface = format!(r"(?:(?:念のため|次[はに]|{factuality}){separator})*");
-        // Allow an addressee before the embedded question. A noun like 共有先
-        // names a different topic when it is followed by 間違いがないか.
-        let addressee = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:者|さん|様)|担当|先方)";
+        // The addressee and adverbs precede the clause being checked. A new
+        // topic such as 共有先 is part of that clause.
+        let addressee = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:者|さん|様)|担当|先方)に[はも]?";
+        let modifiers = format!(r"(?:(?:念のため|次[はに]|直接(?:に)?|{factuality}){separator})*");
         let verbs = RECEIPT_VERBS.join("|");
         let receipt =
             format!(r"{RECEIPT_MESSAGE}[がは]{separator}(?:{factuality}{separator})?(?:{verbs})");
@@ -869,7 +869,7 @@ fn receipt_is_unconfirmed(statement: &str) -> bool {
         // outside the interrogative か branch.
         regex::Regex::new(&format!(
             r"(?x)\A
-                {preface}(?:{addressee}に{separator}{preface})?
+                {modifiers}(?:{addressee}{separator}{modifiers})?
                 (?:
                     間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
                     | 合って(?:いれば|いたら|いる(?:なら|場合))
@@ -894,10 +894,12 @@ fn asks_about_next_action(statement: &str) -> bool {
     NEXT_ACTION_QUESTION
         .get_or_init(|| {
             let action = r"(?:共有|転送|送付|連絡|回答|返信|提出|何を|どう)";
+            let acceptable = r"(?:よろしい|よい|いい)です";
             regex::Regex::new(&format!(
                 r"(?x)(?:
-                    {action}(?:し(?:ます|ましょう|ても?(?:よろしい|いい)です)|すれば(?:よい|いい)です)
-                    | 送(?:ります|りましょう|っても?(?:よろしい|いい)です)
+                    (?:{action}し|送り)(?:ます|ましょう)
+                    | (?:{action}して|送って)も?{acceptable}
+                    | (?:{action}すれ|送れ)ば{acceptable}
                 )か\s*[？?]?\z",
             ))
             .expect("constant next action question pattern")

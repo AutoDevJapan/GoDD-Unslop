@@ -590,6 +590,7 @@ fn leading_action_keeps_requests_before_a_receipt_verification() {
         ("念のため間違いないか、担当者に確認します。", 1),
         ("念のため、担当者に間違いないか確認します。", 1),
         ("田中さんに念のため、合っているか確認します。", 1),
+        ("念のため、担当者には直接、合っているか確認します。", 1),
         ("念のため、担当者に間違いないから共有すると伝えます。", 0),
         ("間違いがないかどうか担当者に確認します。", 1),
         ("合っているか、担当者に確認します。", 1),
@@ -609,6 +610,14 @@ fn leading_action_keeps_requests_before_a_question_about_receipt() {
         (
             "という問い合わせがあった",
             "担当者に本当に問い合わせがあったか確認します。",
+        ),
+        (
+            "という問い合わせがあった",
+            "直接、担当者にも問い合わせがあったか確認します。",
+        ),
+        (
+            "という問い合わせがあった",
+            "担当者に直接問い合わせがあったか確認してから、誰に送ればよいですか？",
         ),
         (
             "という問い合わせがあった",
@@ -645,12 +654,71 @@ fn leading_action_treats_questions_about_next_steps_as_consequences() {
         "共有先に間違いがないか確認します。",
         "念のため、担当者に申込書が届いたか確認します。",
         "追加の問い合わせがあったか、担当者に確認します。",
+        "担当者にも共有先に間違いがないか確認します。",
+        "次はどなたに送ればよろしいですか？",
         "来たら受付に案内するか、担当者に確認します。",
     ] {
         let text =
             format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
         assert_leading_action_count(&text, 0);
     }
+}
+
+#[test]
+fn leading_action_distinguishes_receipt_verification_from_follow_up_questions() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    let cases = [
+        (
+            "という問い合わせがあった、ということで担当者にも間違いないか確認します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、ということで担当者に直接、問い合わせがあったか確認します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、ということで次はどなたに送ればよいですか？",
+            0,
+        ),
+        (
+            "という問い合わせがあった、ということで念のため、担当者に間違いないか確認します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、ということで担当者に本当に問い合わせがあったか確認します。",
+            1,
+        ),
+        (
+            "という問い合わせがあった、ということで次はどなたに送りますか？",
+            0,
+        ),
+        (
+            "という問い合わせがあった、ということで間違いないから、関係者に共有します。",
+            0,
+        ),
+        (
+            "という問い合わせがあった、ということで共有先に間違いがないか確認します。",
+            0,
+        ),
+        (
+            "という問い合わせがあった、ということで追加の問い合わせがあったか、担当者に確認します。",
+            0,
+        ),
+        (
+            "という問い合わせがあった、という事実を確認しましたので、関係者に共有します。",
+            0,
+        ),
+        (
+            "という問い合わせがあった、ということで共有します。次はどなたに送ればよいですか？",
+            0,
+        ),
+        ("別件で担当者からメールがありました。", 1),
+    ];
+    let actual = cases.map(|(ending, _)| {
+        let text = format!("{ADDITIONAL_NOTICE}{request}{ending}");
+        leading_action_count(&text)
+    });
+    assert_eq!(actual, cases.map(|(_, expected)| expected), "{cases:#?}");
 }
 
 #[test]
@@ -692,13 +760,16 @@ fn leading_action_uses_only_unprotected_sentence_punctuation() {
 }
 
 fn assert_leading_action_count(text: &str, expected: usize) {
+    assert_eq!(leading_action_count(text), expected, "{text:?}");
+}
+
+fn leading_action_count(text: &str) -> usize {
     let result = analyze(text).unwrap();
     let hits: Vec<_> = result
         .findings
         .iter()
         .filter(|finding| finding.rule == "reader.result_location")
         .collect();
-    assert_eq!(hits.len(), expected, "{text:?}");
     if let Some(hit) = hits.first() {
         assert_eq!(
             &text[hit.start.byte..hit.end.byte],
@@ -706,6 +777,7 @@ fn assert_leading_action_count(text: &str, expected: usize) {
             "{text:?}"
         );
     }
+    hits.len()
 }
 
 #[test]
