@@ -1040,12 +1040,16 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
         let completed =
             format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
-        let quoted_identity = r"(?:だ|である)とは?";
+        let identity_copula = r"(?:だ|である)";
+        let quoted_identity = format!(r"{identity_copula}とは?");
+        let nominalized_identity =
+            format!(r"(?:である|{identity_copula}{separator}という)こと[をはが]");
         // Both identities use the same predicate ending. The subject and topic
         // determine which receipt a confirmed identity updates.
         let confirmed_identity = format!(
-            r"(?:(?:{quoted_identity}|である{RECEIPT_CHECK_COMPLEMENT}){separator}{completed}
-                |(?:でした|です|だった|だ)(?:と{separator}のこと(?:でした|です))?)"
+            r"(?:(?:{quoted_identity}|{nominalized_identity}){separator}{completed}
+                |(?:でした|です|だった|だ))
+                (?:{separator}と{separator}のこと(?:でした|です))?"
         );
         let different_receipt = format!(r"{other}{confirmed_identity}");
         let identity_denial = format!(
@@ -1166,8 +1170,9 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let nominal = ["未確認", "確認中", "不明", "確認済み"]
             .iter()
             .any(|status| matched.as_str().ends_with(status));
+        // A pause before an attached report does not make its contents a separate assertion.
         let asserted = !questioned
-            && (after_comma.is_some()
+            && (after_comma.is_some_and(|tail| !starts_receipt_qualification(tail))
                 || linked_receipt
                 || !receipt_link && asserted_result_ending(ending, nominal));
 

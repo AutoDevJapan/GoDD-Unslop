@@ -1558,6 +1558,61 @@ fn leading_action_reads_review_outcomes_with_or_without_a_comma() {
 }
 
 #[test]
+fn leading_action_checks_what_an_attributed_receipt_report_asserts() {
+    let opening = "追加の対応がありました。";
+    let receipt = "確認してもらえますか？という問い合わせが来たか調べたところ、届いていましたが、";
+    for pause in ["", "、"] {
+        for (outcome, expected) in [
+            (
+                format!("別件であることが分かった{pause}という報告は誤りでした。"),
+                0,
+            ),
+            (
+                format!("別件であることが分かった{pause}という報告が正しければ転送します。"),
+                0,
+            ),
+            (format!("別件であることが分かった{pause}とのことです。"), 1),
+            (format!("別件だった{pause}とのことです。"), 1),
+            (
+                format!("別件であることが分かった{pause}とのことでしたら転送します。"),
+                0,
+            ),
+            (format!("別件だ{pause}ということが分かりました。"), 1),
+            (
+                format!("別件だ{pause}ということが分かったら転送します。"),
+                0,
+            ),
+            (
+                format!("別件だ{pause}ということは確認できませんでした。"),
+                0,
+            ),
+            (
+                format!(
+                    "別の問い合わせも届いていて、それは別件だ{pause}ということが分かりました。"
+                ),
+                0,
+            ),
+            (
+                format!(
+                    "同じ問い合わせかはまだ分かりませんでしたので、照合して同じ問い合わせだ{pause}ということが分かりました。"
+                ),
+                0,
+            ),
+        ] {
+            let text = format!("{opening}{receipt}{outcome}");
+            let locations: Vec<_> = analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|finding| finding.rule == "reader.result_location")
+                .map(|finding| (finding.start.byte, finding.end.byte))
+                .collect();
+            assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+        }
+    }
+}
+
+#[test]
 fn leading_action_distinguishes_confirmed_identity_corrections_from_other_receipts() {
     let opening = "追加の対応がありました。";
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
