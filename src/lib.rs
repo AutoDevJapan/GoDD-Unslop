@@ -1015,7 +1015,8 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let reference_kind = r"同じ|この|その|元の";
         let message = format!(r"{RECEIPT_MESSAGE}|件");
         let reference = format!(r"(?P<reference_kind>{reference_kind})\s*(?P<reference>{message})");
-        let receiving_past = r"(?:受け取(?:った|りました)|受領し(?:た|ました))";
+        let formal_receipt = r"(?:受領|受信)し";
+        let receiving_past = format!(r"(?:受け取(?:った|りました)|{formal_receipt}(?:た|ました))");
         let implicit_subject =
             format!(r"(?:(?:{receipt_verb}|{receiving_past})\s*(?:の|もの)|それ)[はが]");
         let subject = format!(
@@ -1041,24 +1042,26 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             r"(?:{receipt_verb}|(?:届いて|来て)おり(?:ました|ます)
                 |(?P<arrival_link>(?:届いて|来て)(?:いて|おり)|届き|あり))"
         );
-        let receiving_stem = r"(?:受け取って|受領して)";
+        let receiving_stem = format!(r"(?:受け取って|{formal_receipt}て)");
         let other_reception = format!(
             r"(?:{receiving_past}|{receiving_stem}(?:い(?:る|た|ます|ました)|おり(?:ます|ました))
-                |(?P<receiving_link>{receiving_stem}(?:いて|おり)?|受け取り|受領し))"
+                |(?P<receiving_link>{receiving_stem}(?:いて|おり)?|受け取り|{formal_receipt}))"
         );
         let negative = r"(?:ません(?:でした)?|なかった|ない)";
         let completed =
             format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
+        let embedded_question = r"(?:なの|の)?か(?:どうか)?[はをが]?";
+        let quoted_identity = r"(?:だ|である)とは?";
         let uncertain = format!(
-            r"(?:なの|の)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
+            r"(?:{embedded_question}|{quoted_identity}){separator}(?:まだ{separator})?
                 (?:
-                    確認(?:(?:できて|して|されて)い|でき){negative}
-                    | (?:分か|わか)(?:りません(?:でした)?|らなかった|らない)
+                    確認(?:(?:できて|して|されて)は?い|でき){negative}
+                    | (?:分か|わか)(?:りません(?:でした)?|らなかった|らない|っては?い{negative})
                     | (?:未確認|確認中|不明)(?:でした|です)?
                 )"
         );
         let confirmed_identity =
-            format!(r"(?:だ|である)と{separator}{completed}|でした|です|だった|だ");
+            format!(r"{quoted_identity}{separator}{completed}|でした|です|だった|だ");
         // The comparison is part of the predicate when a subject precedes it.
         let comparison = format!(r"(?:{reference_kind})\s*(?:{message}){separator}");
         regex::Regex::new(&format!(

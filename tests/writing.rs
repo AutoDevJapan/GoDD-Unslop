@@ -1257,6 +1257,66 @@ fn leading_action_checks_the_predicate_of_the_same_received_message() {
 }
 
 #[test]
+fn leading_action_distinguishes_receiving_another_message_from_verifying_the_original() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    let check = "という問い合わせがあった、ということでその問い合わせがあったかを調べたところ、";
+    let notice = |outcome: &str| {
+        format!("{ADDITIONAL_NOTICE}{request}{check}{outcome}次はどなたに送ればよいでしょうか？")
+    };
+
+    for receipt in [
+        "届いていて",
+        "受け取っていて",
+        "受領していて",
+        "受信していて",
+    ] {
+        let text = notice(&format!(
+            "確かに届いていましたが、別のメールも{receipt}、それは元の問い合わせではありませんでした。"
+        ));
+        assert_leading_action_count(&text, 0);
+    }
+
+    for (clause, expected) in [
+        ("それは、同じ問い合わせだと確認できました。", 0),
+        ("それは、同じ問い合わせだと確認できませんでした。", 1),
+        ("それは、同じ問い合わせだとは確認できませんでした。", 1),
+        ("それは、同じ問い合わせだとはまだ確認できてはいません。", 1),
+        (
+            "それは、同じ問い合わせだとは確認できませんでしたので、照合して同じ問い合わせだと確認しました。",
+            0,
+        ),
+        (
+            "それは、同じ問い合わせだとは確認できませんでしたので、照合して同じ問い合わせだとは確認できました。",
+            0,
+        ),
+        ("届いたものは、同じ問い合わせかまだ分かっていません。", 1),
+        ("届いたものは、同じ問い合わせかはまだ分かっていません。", 1),
+        (
+            "受信したものは、同じ問い合わせかはまだ分かっていません。",
+            1,
+        ),
+        (
+            "届いたものは、同じ問い合わせかどうかはまだわかっていませんでした。",
+            1,
+        ),
+        (
+            "別のメールも受信していませんでしたが、同じ問い合わせかはまだ分かっていません。",
+            1,
+        ),
+        (
+            "別のメールも受信したら共有する予定ですが、同じ問い合わせだとは確認できませんでした。",
+            1,
+        ),
+        (
+            "別のメールを受信していて、それは、同じ問い合わせだとは確認できませんでした。",
+            0,
+        ),
+    ] {
+        assert_leading_action_count(&notice(&format!("届いていましたが、{clause}")), expected);
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [
