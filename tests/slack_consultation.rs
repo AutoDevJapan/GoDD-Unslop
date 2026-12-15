@@ -225,6 +225,60 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             "共有フォルダーにCSVを置きます。\n\n置く予定はありません",
             Ok(()),
         ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は「共有フォルダーにCSVを置きます。」と提案しました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。やはり共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。やはり置きません",
+            Err("B案"),
+        ),
+        ("共有フォルダーにCSVを置きます。\r\n置きません", Err("B案")),
+        ("共有フォルダーにCSVを置きます。\r\n\r\n置きません", Ok(())),
+        (
+            "CSVは共有フォルダーへ置く方針です。CSVは共有フォルダーへ置く予定はありません",
+            Err("B案"),
+        ),
+        (
+            "CSVは共有フォルダーへ置く予定はありません。CSVは共有フォルダーへ置く方針です",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。\n> 共有フォルダーにCSVを置きます。",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は「共有フォルダーにCSVを置きません。」と提案しました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は『共有フォルダーにCSVを置きます』と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。『共有フォルダーにCSVを置きます』と僕が決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。\n\n> 共有フォルダーにCSVを置きません。\n\n僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nやはり置きません",
+            Ok(()),
+        ),
+        (
+            "同僚は「共有フォルダーにCSVを置きます」と提案しました",
+            Err("B案"),
+        ),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -1568,6 +1622,26 @@ fn comparison_checks_attribute_recommendations_to_their_speaker() {
             Ok(()),
         ),
         (
+            "まずは\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "まずは\r\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "まずは\n\n来週から使いたいので、B案がよいと思います。B案で進めてもいいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\r\n僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\r\n\r\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
+        (
             "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
             Err("B案で進めてよいか"),
         ),
@@ -1678,7 +1752,9 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、]|\r?\n|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
-    if !keeps_shared_csv_placement(b, clause_end) {
+    let (boundaries, writer_prefix, speaker) = writer_patterns();
+    let placement_text = speaker_decision_text(b, &boundaries, &speaker);
+    if !keeps_shared_csv_placement(&placement_text, clause_end) {
         return Err("B案");
     }
     if !c.contains("ダッシュボード") {
@@ -1748,7 +1824,6 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let proposal_first = format!(
         r"{proposal_prefix}{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
-    let (boundaries, writer_prefix, speaker) = writer_patterns();
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
     // In these fixtures a standalone topic carries over a soft line break.
     let speaker_topic = Regex::new(r"\A[\p{L}\p{N}・ー]+[はがも]、?\z").unwrap();
@@ -1810,7 +1885,7 @@ fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
             } else if placement_in_paragraph {
                 let start = found.get(0).unwrap().start();
                 let lead_in = paragraph[..start].rsplit(['。', '\n']).next().unwrap();
-                if lead_in.trim().is_empty() {
+                if is_placement_continuation(lead_in) {
                     places_csv = false;
                 }
             }
@@ -1819,11 +1894,16 @@ fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
     places_csv
 }
 
+fn is_placement_continuation(prefix: &str) -> bool {
+    let prefix = prefix.trim().trim_end_matches('、').trim_end();
+    prefix.is_empty() || prefix == "やはり"
+}
+
 // These phrases introduce the recommendation without naming a speaker.
 fn is_recommendation_intro(text: &str) -> bool {
     matches!(
         text.trim_end_matches('、'),
-        "結論から言うと" | "それでは" | "結論は" | "そもそも"
+        "結論から言うと" | "それでは" | "結論は" | "そもそも" | "まずは"
     )
 }
 
@@ -1945,7 +2025,7 @@ fn without_markdown_quotes(text: &str) -> String {
 fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> String {
     let text = without_markdown_quotes(text);
     let quote_attribution = Regex::new(&format!(
-        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?(?<action>決めました|伝えました)。"
+        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?(?<action>決めました|伝えました)(?:。|[\p{{Zs}}\t]*(?:\r?\n|\z))"
     ))
     .unwrap();
     let mut visible = String::with_capacity(text.len());
