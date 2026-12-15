@@ -711,8 +711,8 @@ fn comparison_checks_require_the_writers_explicit_reselection() {
         ),
         (
             "B案は見送ります。今回はB案に切り替え、この案で進めてよいですか？",
-            None,
-            Err("B案で進めてよいか"),
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
         ),
         (
             "B案は見送ります。僕は今回はB案にします。この案で進めてよいですか？",
@@ -823,6 +823,78 @@ fn comparison_checks_follow_the_writers_choices_across_clauses() {
         (
             "資料は届きましたか？僕は「A案を採用します」と決めました。この案で進めてよいですか？",
             Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+    ]);
+}
+
+#[test]
+fn comparison_checks_follow_an_explicit_writer_after_a_clause_boundary() {
+    assert_comparison_closings(&[
+        (
+            "B案は見送ります。同僚はA案にしますが、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は見送ります。理由は後で共有しますが、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は見送ります。僕は改めてB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "僕は最終的に、A案にします。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。仮にA案にするとしても、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は採用しません。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。同僚はA案にします。僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "僕は今回、A案にします。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+    ]);
+}
+
+#[test]
+fn comparison_checks_keep_attribution_at_clause_boundaries() {
+    assert_comparison_closings(&[
+        (
+            "B案は見送ります。同僚はA案にしますが、B案を選びます。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。仮に、僕はB案にします。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。同僚はA案にしますが、僕は「B案を採用します」と決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "同僚はA案にしますが、僕はB案を採用しません。この案で進めてよいですか？",
+            None,
             Err("B案で進めてよいか"),
         ),
     ]);
@@ -995,10 +1067,31 @@ impl SharingMethod {
 }
 
 const SENTENCE_ENDS: [char; 3] = ['。', '？', '?'];
-const WRITER_PREFIX: &str = r"(?:(?:[私僕][はが]|今回は?)[、\s]*)*";
+const WRITER_SUBJECT: &str = r"[私僕][はが][、\s]*";
+const DECISION_MODIFIERS: &str = r"(?:(?:今回は?|改めて|最終的に)[、\s]*)*";
+const CLAUSE_BOUNDARY: &str = r"(?:(?<predicate>ます|ました|ません|です|でした)が|としても)、";
 
-fn speaker_decision_text(text: &str) -> String {
-    let speaker = Regex::new(&format!(r"\A{WRITER_PREFIX}\z")).unwrap();
+fn comparison_clauses<'a>(
+    sentence: &'a str,
+    boundaries: &'a Regex,
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut remaining = Some(sentence);
+    std::iter::from_fn(move || {
+        let text = remaining.take()?;
+        let Some(boundary) = boundaries.captures(text) else {
+            return Some((text.trim(), false));
+        };
+        let separator = boundary.get(0).unwrap();
+        let predicate = boundary.name("predicate");
+        let concessive = predicate.is_none();
+        let end = predicate.map_or(separator.start(), |ending| ending.end());
+        remaining = Some(&text[separator.end()..]);
+        Some((text[..end].trim(), concessive))
+    })
+}
+
+fn speaker_decision_text(text: &str, boundaries: &Regex, writer_prefix: &str) -> String {
+    let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
     let decision = Regex::new(r"\A[、\s]*と[、\s]*(?:[私僕][はが][、\s]*)?決めました。").unwrap();
     let mut visible = String::with_capacity(text.len());
     let mut quote_ends = Vec::new();
@@ -1025,13 +1118,17 @@ fn speaker_decision_text(text: &str) -> String {
         let quoted = text[start + opener.len_utf8()..index]
             .trim()
             .trim_end_matches('。');
-        let lead_in = visible
-            .rsplit(SENTENCE_ENDS)
-            .next()
-            .unwrap_or_default()
+        let sentence = visible.rsplit(SENTENCE_ENDS).next().unwrap_or_default();
+        let boundary = boundaries.find_iter(sentence).last();
+        let lead_in = boundary
+            .as_ref()
+            .map_or(sentence, |end| &sentence[end.end()..])
             .trim();
-        // Only expose a single quoted statement expressly attributed to the writer.
-        if speaker.is_match(lead_in)
+        let own_clause = speaker
+            .captures(lead_in)
+            .is_some_and(|prefix| boundary.is_none() || prefix.name("writer").is_some());
+        // A quote after a clause boundary needs an explicit writer subject.
+        if own_clause
             && !quoted.contains(['「', '『', '。', '？', '?', '\n'])
             && let Some(attribution) = decision.find(&text[copied_until..])
         {
@@ -1052,7 +1149,10 @@ fn speaker_decision_text(text: &str) -> String {
 }
 
 fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
-    let attributed = speaker_decision_text(after_recommendation);
+    let boundaries = Regex::new(CLAUSE_BOUNDARY).unwrap();
+    let writer_prefix =
+        format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}){DECISION_MODIFIERS})?");
+    let attributed = speaker_decision_text(after_recommendation, &boundaries, &writer_prefix);
     let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
@@ -1079,15 +1179,15 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
         return None;
     }
     let target = approval.name("target")?;
-    // Match the whole lead-in so another speaker or a hypothetical cannot supply a choice.
+    // Match the plan and its speaker at the start of each fixture clause.
     let selection = Regex::new(&format!(
         concat!(
-            r"\A(?:(?:「」|『』)と聞かれたので[、\s]*)?{writer}",
+            r"\A(?:(?:「」|『』)と聞かれたので[、\s]*)?{writer_prefix}",
             r"(?:(?:{methods})から[、\s]*)?",
             r"{alternative}(?<method>{methods})",
-            r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|を(?:採用し|選び)|[はを]見送り)",
+            r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|[はを](?:採用し|見送り)|を選び)",
         ),
-        writer = WRITER_PREFIX,
+        writer_prefix = writer_prefix,
         methods = METHOD_NAMES,
         alternative = alternative,
     ))
@@ -1101,46 +1201,51 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     let mut selected = Some(SharingMethod::SharedFolder);
     let mut requires_reselection = false;
     for sentence in closing[..target.start()].split_inclusive(SENTENCE_ENDS) {
-        let mut clause = sentence.trim_end_matches('。').trim();
-        loop {
-            if undecided.is_match(clause) {
-                selected = None;
-                break;
+        let joins_approval_question = !sentence.ends_with(SENTENCE_ENDS);
+        let mut writer_continues = true;
+        for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), &boundaries)
+        {
+            let implicit_writer = std::mem::take(&mut writer_continues);
+            if concessive {
+                continue;
             }
-            let Some(action) = selection.captures(clause) else {
-                break;
+            if implicit_writer && undecided.is_match(clause) {
+                selected = None;
+                continue;
+            }
+            let Some(action) = selection
+                .captures(clause)
+                .filter(|action| implicit_writer || action.name("writer").is_some())
+            else {
+                continue;
             };
             if action.name("alternative").is_some() {
                 selected = None;
-                break;
+                continue;
             }
             let method = SharingMethod::from_name(&action["method"])?;
-            let tail = &clause[action.get(0).unwrap().end()..];
-            let (ending, next) = tail
-                .split_once("が、")
-                .map_or((tail, None), |(ending, next)| (ending, Some(next)));
-            match (&action["action"], ending) {
+            let predicate = action["action"].trim_start_matches(['は', 'を']);
+            let ending = &clause[action.get(0).unwrap().end()..];
+            match (predicate, ending) {
                 ("への切替", "は見送ります")
                 | ("に切り替え", "る案は見送ります")
                 | ("に切り替え" | "に変更し", "ません") => {}
-                ("を採用し" | "を選び" | "で進め" | "のまま進め", "ません")
+                ("採用し" | "選び" | "で進め" | "のまま進め", "ません")
                 | ("にしま", "せん")
-                | ("は見送り" | "を見送り", "ます" | "ました") => {
+                | ("見送り", "ます" | "ました") => {
                     if selected.as_ref() == Some(&method) {
                         selected = None;
                         requires_reselection = true;
                     }
                 }
-                // A switch joined to the approval question can identify its target.
-                // Clearing a withdrawal requires an explicit decision.
-                ("に切り替え", "、") => {
-                    if !requires_reselection {
-                        selected = Some(method);
-                    }
+                // The writer's switch can form one sentence with the approval question.
+                ("に切り替え", "、") if joins_approval_question => {
+                    selected = Some(method);
+                    requires_reselection = false;
                 }
                 ("にしま", "す" | "した")
                 | (
-                    "に切り替え" | "に変更し" | "で進め" | "のまま進め" | "を採用し" | "を選び",
+                    "に切り替え" | "に変更し" | "で進め" | "のまま進め" | "採用し" | "選び",
                     "ます" | "ました" | "て進めます",
                 ) => {
                     selected = Some(method);
@@ -1148,14 +1253,11 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
                 }
                 _ => {
                     selected = None;
-                    break;
+                    continue;
                 }
             }
-            // Only a recognized writer's clause can carry its subject across the conjunction.
-            let Some(next) = next else {
-                break;
-            };
-            clause = next.trim_start();
+            // An unmarked continuation can inherit a recognized writer's decision.
+            writer_continues = true;
         }
     }
     if requires_reselection {
