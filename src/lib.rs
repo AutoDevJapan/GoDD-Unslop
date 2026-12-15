@@ -708,6 +708,16 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
     request.then_some(start..end)
 }
 
+const RECEIPT_MESSAGE: &str = r"(?:メール|連絡|案内|報告|問い合わせ)";
+const RECEIPT_VERBS: [&str; 6] = [
+    "ありました",
+    "あった",
+    "届きました",
+    "届いた",
+    "来ました",
+    "来た",
+];
+
 fn continues_reported_utterance(rest: &str) -> bool {
     let Some(attribution) = rest.trim_start().strip_prefix('と') else {
         return false;
@@ -720,7 +730,7 @@ fn continues_reported_utterance(rest: &str) -> bool {
         //   いう/の + message が + [sender から] + receipt
         let participant = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:さん)?|みんな)";
         let sender = format!(r"{participant}から[\s、]*");
-        let message_subject = r"(?:メール|連絡|案内|報告|問い合わせ)が[\s、]*";
+        let message_subject = format!(r"{RECEIPT_MESSAGE}が[\s、]*");
         regex::Regex::new(&format!(
             r"(?x)\A(?:
                 {participant}[がは][\s、]*
@@ -737,16 +747,7 @@ fn continues_reported_utterance(rest: &str) -> bool {
     if let Some(report) = report.captures(attribution) {
         return report.name("receipt_subject").is_none_or(|subject| {
             let predicate = &attribution[subject.end()..];
-            [
-                "ありました",
-                "あった",
-                "届きました",
-                "届いた",
-                "来ました",
-                "来た",
-            ]
-            .iter()
-            .any(|verb| {
+            RECEIPT_VERBS.iter().any(|verb| {
                 predicate
                     .strip_prefix(verb)
                     .is_some_and(asserted_receipt_boundary)
@@ -839,29 +840,69 @@ fn asserts_quotative_consequence(tail: &str) -> bool {
         .strip_prefix(['、', '，', ','])
         .unwrap_or(tail)
         .trim_start();
-    let Some(first_clause) = clause.split_inclusive(['。', '！', '!', '？', '?']).next() else {
+    let Some(first_sentence) = clause.split_inclusive(['。', '！', '!', '？', '?']).next()
+    else {
         return false;
     };
-    let statement = first_clause.trim_end_matches(['。', '！', '!']).trim_end();
-    // A check of the quote can be followed by an action in the same sentence.
-    // Exclude causal から from the interrogative か branch.
-    static VERIFICATION_OR_CONDITION: OnceLock<regex::Regex> = OnceLock::new();
-    let unconfirmed = VERIFICATION_OR_CONDITION.get_or_init(|| {
-        regex::Regex::new(
-            r"(?x)\A(?:念のため[\s、，,]*)?(?:
-                間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
-                | 合って(?:いれば|いたら|いる(?:なら|場合))
-                | (?:
-                    間違い(?:\s*[がは])?\s*(?:ない|なかった|ありません)
-                    | 合って(?:いる|いた|います)
-                )\s*か(?:[^ら]|\z)
-            )",
-        )
-        .expect("constant quote verification and condition pattern")
+    let statement = first_sentence
+        .trim_end_matches(['。', '！', '!'])
+        .trim_end();
+    if statement.is_empty() || receipt_is_unconfirmed(statement) {
+        return false;
+    }
+    !statement.ends_with(['？', '?', 'か']) || asks_about_next_action(statement)
+}
+
+fn receipt_is_unconfirmed(statement: &str) -> bool {
+    static RECEIPT_VERIFICATION: OnceLock<regex::Regex> = OnceLock::new();
+    let verification = RECEIPT_VERIFICATION.get_or_init(|| {
+        let separator = r"[\s、，,]*";
+        let factuality = r"(?:本当に|実際に)";
+        let preface = format!(r"(?:(?:念のため|次[はに]|{factuality}){separator})*");
+        // Allow an addressee before the embedded question. A noun like 共有先
+        // names a different topic when it is followed by 間違いがないか.
+        let addressee = r"(?:[おご]?[\p{Han}\p{Katakana}ー]+(?:者|さん|様)|担当|先方)";
+        let verbs = RECEIPT_VERBS.join("|");
+        let receipt =
+            format!(r"{RECEIPT_MESSAGE}[がは]{separator}(?:{factuality}{separator})?(?:{verbs})");
+        // Check what the question or condition refers to. Keep causal から
+        // outside the interrogative か branch.
+        regex::Regex::new(&format!(
+            r"(?x)\A
+                {preface}(?:{addressee}に{separator}{preface})?
+                (?:
+                    間違い(?:\s*[がは])?\s*(?:なければ|なかったら|ない(?:なら|場合))
+                    | 合って(?:いれば|いたら|いる(?:なら|場合))
+                    | {receipt}(?:ら|なら|場合)
+                    | (?:
+                        (?:お)?間違い(?:\s*[がは])?\s*(?:ない(?:です)?|なかった|ありません)
+                        | 合って(?:いる|いた|います)
+                        | 本当(?:だ|です)?
+                        | {receipt}
+                    )\s*(?:の\s*)?(?:[？?]|か(?:[^ら]|\z))
+                )",
+        ))
+        .expect("constant receipt verification pattern")
     });
-    !statement.is_empty()
-        && !statement.ends_with(['？', '?', 'か'])
-        && !unconfirmed.is_match(statement)
+    verification.is_match(statement)
+}
+
+fn asks_about_next_action(statement: &str) -> bool {
+    // Direct questions can depend on a reported receipt as an established fact.
+    // Require an action predicate for this use of the quotative frame.
+    static NEXT_ACTION_QUESTION: OnceLock<regex::Regex> = OnceLock::new();
+    NEXT_ACTION_QUESTION
+        .get_or_init(|| {
+            let action = r"(?:共有|転送|送付|連絡|回答|返信|提出|何を|どう)";
+            regex::Regex::new(&format!(
+                r"(?x)(?:
+                    {action}(?:し(?:ます|ましょう|ても?(?:よろしい|いい)です)|すれば(?:よい|いい)です)
+                    | 送(?:ります|りましょう|っても?(?:よろしい|いい)です)
+                )か\s*[？?]?\z",
+            ))
+            .expect("constant next action question pattern")
+        })
+        .is_match(statement)
 }
 
 fn confirms_receipt_fact(fact: &str) -> bool {

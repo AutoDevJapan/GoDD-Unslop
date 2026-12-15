@@ -588,6 +588,9 @@ fn leading_action_keeps_requests_before_a_receipt_verification() {
     for (ending, expected) in [
         ("間違いないか、担当者に確認します。", 1),
         ("念のため間違いないか、担当者に確認します。", 1),
+        ("念のため、担当者に間違いないか確認します。", 1),
+        ("田中さんに念のため、合っているか確認します。", 1),
+        ("念のため、担当者に間違いないから共有すると伝えます。", 0),
         ("間違いがないかどうか担当者に確認します。", 1),
         ("合っているか、担当者に確認します。", 1),
         ("間違いないから、関係者に共有します。", 0),
@@ -596,6 +599,57 @@ fn leading_action_keeps_requests_before_a_receipt_verification() {
         let text =
             format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
         assert_leading_action_count(&text, expected);
+    }
+}
+
+#[test]
+fn leading_action_keeps_requests_before_a_question_about_receipt() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for (receipt, ending) in [
+        (
+            "という問い合わせがあった",
+            "担当者に本当に問い合わせがあったか確認します。",
+        ),
+        (
+            "という問い合わせがあった",
+            "担当者に問い合わせが本当にあったのか確認します。",
+        ),
+        (
+            "という問い合わせがあった",
+            "本当に問い合わせがあった場合は連絡します。",
+        ),
+        (
+            "というメールが届いた",
+            "お客様に実際にメールが届いたかどうか確認します。",
+        ),
+        (
+            "という問い合わせがあった",
+            "本当に問い合わせがあったか、担当者に確認します。",
+        ),
+        ("という問い合わせがあった", "その話は本当ですか？"),
+    ] {
+        let text = format!("{ADDITIONAL_NOTICE}{request}{receipt}、ということで{ending}");
+        assert_leading_action_count(&text, 1);
+    }
+}
+
+#[test]
+fn leading_action_treats_questions_about_next_steps_as_consequences() {
+    let request = "夕方までに申込書を確認してもらえますか？";
+    for ending in [
+        "次はどなたに送りますか？",
+        "誰に共有すればよいですか？",
+        "この後は提出してもいいですか？",
+        "担当者に共有してよろしいですか？",
+        "次はどなたへ共有するか、担当者に確認します。",
+        "共有先に間違いがないか確認します。",
+        "念のため、担当者に申込書が届いたか確認します。",
+        "追加の問い合わせがあったか、担当者に確認します。",
+        "来たら受付に案内するか、担当者に確認します。",
+    ] {
+        let text =
+            format!("{ADDITIONAL_NOTICE}{request}という問い合わせがあった、ということで{ending}");
+        assert_leading_action_count(&text, 0);
     }
 }
 
