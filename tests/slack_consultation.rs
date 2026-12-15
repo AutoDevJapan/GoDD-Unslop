@@ -196,6 +196,35 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             Err("B案"),
         ),
         ("CSVを共有フォルダーに置く", Ok(())),
+        (
+            "共有フォルダーにCSVを置きます。共有フォルダーにCSVを置きたくありません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。共有フォルダーにCSVを置く予定はありません",
+            Err("B案"),
+        ),
+        ("共有フォルダーにCSVを置く予定はありません", Err("B案")),
+        ("CSVは共有フォルダーに置きます", Ok(())),
+        ("CSVは共有フォルダーに置きません", Err("B案")),
+        ("共有フォルダーへCSVを置きます", Ok(())),
+        ("共有フォルダーにCSVを置く方針です", Ok(())),
+        (
+            "共有フォルダーにCSVを置かない予定です。CSVは共有フォルダーに置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。置く予定はありません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。メール添付はしません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\n\n置く予定はありません",
+            Ok(()),
+        ),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -1539,6 +1568,34 @@ fn comparison_checks_attribute_recommendations_to_their_speaker() {
             Ok(()),
         ),
         (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\r\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は、\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。担当者は\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚も\n\n来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。上司は\n僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
+        (
             "来週から使いたいので、僕はB案がよいと思います\r\nB案で進めてもいいですか？",
             Ok(()),
         ),
@@ -1621,16 +1678,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、]|\r?\n|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
-    let folder = r"共有フォルダー?には?";
-    let separator = r"[\p{Zs}\t]*、?[\p{Zs}\t]*";
-    let placement = format!(r"(?:{folder}{separator}CSVを|CSVを{separator}{folder}){separator}");
-    let affirmative_placement = r"置(?:きます|く(?:ようにします)?|いて|き)";
-    let negative_placement = r"置(?:きません|か(?:ない(?:ようにします)?|ず(?:に)?))";
-    if !matches(
-        b,
-        &format!(r"{placement}{affirmative_placement}{clause_end}"),
-    ) || matches(b, &format!(r"{placement}{negative_placement}{clause_end}"))
-    {
+    if !keeps_shared_csv_placement(b, clause_end) {
         return Err("B案");
     }
     if !c.contains("ダッシュボード") {
@@ -1702,9 +1750,8 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     );
     let (boundaries, writer_prefix, speaker) = writer_patterns();
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
-    // Match the participants in this fixture, including someone named with さん.
-    let speaker_topic =
-        Regex::new(r"\A(?:[僕私]|同僚|担当者|[\p{L}\p{N}・ー]+さん)[はがも]、?\z").unwrap();
+    // In these fixtures a standalone topic carries over a soft line break.
+    let speaker_topic = Regex::new(r"\A[\p{L}\p{N}・ー]+[はがも]、?\z").unwrap();
     let recommendation_end = [reason_first, proposal_first]
         .into_iter()
         .filter_map(|pattern| {
@@ -1739,6 +1786,39 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     Ok(())
 }
 
+// Follow placement statements in order, within the fixed B option.
+fn keeps_shared_csv_placement(option: &str, clause_end: &str) -> bool {
+    let folder = r"共有フォルダー?(?:に|へ)は?";
+    let csv = r"CSV[をは]";
+    let separator = r"[\p{Zs}\t]*、?[\p{Zs}\t]*";
+    let placement = format!(r"(?:{folder}{separator}{csv}|{csv}{separator}{folder}){separator}");
+    let affirmative = r"置(?:きます|く(?:ようにします|方針です|予定です)?|いて|き)";
+    let negative = r"置(?:き(?:ません|たくありません)|く予定はありません|か(?:ない(?:ようにします|予定です)?|ず(?:に)?))";
+    let statement = Regex::new(&format!(
+        r"(?<placement>{placement})(?:{affirmative}|(?<negative>{negative})){clause_end}|{negative}{clause_end}"
+    ))
+    .unwrap();
+
+    let mut places_csv = false;
+    let paragraph_break = Regex::new(r"\r?\n[\p{Zs}\t]*\r?\n").unwrap();
+    for paragraph in paragraph_break.split(option) {
+        let mut placement_in_paragraph = false;
+        for found in statement.captures_iter(paragraph) {
+            if found.name("placement").is_some() {
+                placement_in_paragraph = true;
+                places_csv = found.name("negative").is_none();
+            } else if placement_in_paragraph {
+                let start = found.get(0).unwrap().start();
+                let lead_in = paragraph[..start].rsplit(['。', '\n']).next().unwrap();
+                if lead_in.trim().is_empty() {
+                    places_csv = false;
+                }
+            }
+        }
+    }
+    places_csv
+}
+
 // These phrases introduce the recommendation without naming a speaker.
 fn is_recommendation_intro(text: &str) -> bool {
     matches!(
@@ -1763,12 +1843,14 @@ fn starts_writer_recommendation(
                 .next()
                 .unwrap_or_default()
                 .trim();
-            (!previous_line.ends_with('、') && !speaker_topic.is_match(previous_line))
-                .then_some(&sentence[index + 1..])
+            let speaker_carries = !is_recommendation_intro(previous_line)
+                && (previous_line.ends_with('、') || speaker_topic.is_match(previous_line));
+            (!speaker_carries).then_some(&sentence[index + 1..])
         })
         .unwrap_or(sentence);
-    let follows_topic_line =
-        lead_in.trim_start().contains('\n') && speaker_topic.is_match(lead_in.trim());
+    let follows_topic_line = lead_in.trim_start().contains('\n')
+        && !is_recommendation_intro(lead_in.trim())
+        && speaker_topic.is_match(lead_in.trim());
     let lead_in = lead_in.trim();
     lead_in.is_empty()
         || is_recommendation_intro(lead_in)
