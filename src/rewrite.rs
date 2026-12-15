@@ -261,17 +261,17 @@ fn collect_editable_breaks<'a>(
                 has_other_html = false;
             }
             Event::End(TagEnd::TableCell | TagEnd::Paragraph) => {
-                // Inline HTML has no nesting events. Use literal checks for
-                // breaks in a cell or paragraph that also contains other HTML.
-                if has_other_html {
-                    breaks.ranges.truncate(first_break);
-                }
                 if in_cell && excluded == 0 {
                     let cell_breaks = &breaks.ranges[first_break..];
                     if !cell_breaks.is_empty() {
                         row.cell_breaks.insert(row.cells.len(), cell_breaks.len());
                     }
                     row.cells.push(cell_source(text, range, cell_breaks));
+                }
+                // Keep the cell's break count, and use literal checks for
+                // edits to breaks alongside other HTML.
+                if has_other_html {
+                    breaks.ranges.truncate(first_break);
                 }
                 in_cell = false;
                 in_paragraph = false;
@@ -596,9 +596,11 @@ fn row_labels<'a>(
 fn row_content_keys<'a>(
     rows: &[&'a TableRow<'a>],
     text_column: impl Fn(usize) -> bool,
+    include_row: impl Fn(usize) -> bool,
 ) -> Vec<(Vec<&'a str>, usize)> {
     rows.iter()
         .enumerate()
+        .filter(|(index, _)| include_row(*index))
         .filter_map(|(index, row)| {
             let content: Vec<_> = row
                 .cells
@@ -637,6 +639,21 @@ fn unmatched_row_cells<'a>(
         .collect()
 }
 
+fn match_unmatched_cells(
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    matches: &mut Correspondence,
+    include_column: impl Fn(usize) -> bool,
+) -> bool {
+    let source = unmatched_row_cells(
+        original,
+        |index| matches.targets[index].is_none(),
+        &include_column,
+    );
+    let target = unmatched_row_cells(rewritten, |index| !matches.used[index], &include_column);
+    matches.match_unique(source, target)
+}
+
 fn mutable_row_heading(heading: &str) -> bool {
     matches!(heading, "状態" | "優先度")
 }
@@ -661,23 +678,23 @@ fn match_description_subjects(
     let Some(column) = unique_column(header, "説明") else {
         return true;
     };
-    let statuses: BTreeSet<_> = header
+    let mutable_values: BTreeSet<_> = header
         .cells
         .iter()
         .enumerate()
-        .filter(|(_, heading)| heading.as_ref() == "状態")
+        .filter(|(_, heading)| mutable_row_heading(heading))
         .flat_map(|(column, _)| {
             row_labels(original, Some(column)).chain(row_labels(rewritten, Some(column)))
         })
-        .map(|(status, _)| status)
+        .map(|(value, _)| value)
         .collect();
-    if statuses.is_empty() {
+    if mutable_values.is_empty() {
         return true;
     }
 
-    // A retained subject at the start of a description can identify a row.
-    // Repeating a status in the description supplies no independent evidence.
-    let is_independent = |&(subject, _): &(&str, usize)| !statuses.contains(subject);
+    // A retained subject can help match descriptions in unpaired rows.
+    // Repeating a status or priority supplies no independent evidence.
+    let is_independent = |&(subject, _): &(&str, usize)| !mutable_values.contains(subject);
     let pairs: Vec<_> = Correspondence::unique_pairs(
         description_subjects(original, column).filter(is_independent),
         description_subjects(rewritten, column).filter(is_independent),
@@ -734,18 +751,14 @@ fn keeps_breaks_in_possible_status_order(
         .enumerate()
         .filter(|(_, heading)| heading.as_ref() == "状態")
         .all(|(column, _)| {
-            let pairs: Vec<_> = Correspondence::unique_pairs(
+            // An unchanged status can suggest a second placement even when
+            // other rows change status. It cannot establish a row match.
+            Correspondence::unique_pairs(
                 row_labels(original, Some(column))
                     .filter(|&(_, index)| matches.targets[index].is_none()),
                 row_labels(rewritten, Some(column)).filter(|&(_, index)| !matches.used[index]),
             )
-            .collect();
-            // The same set of statuses can also result from rows trading statuses.
-            // A status order can require a break, but cannot establish a row match.
-            pairs.len() != remaining
-                || pairs.into_iter().all(|(source, target)| {
-                    rewritten[target].keeps_breaks(&original[source].cell_breaks)
-                })
+            .all(|(source, target)| rewritten[target].keeps_breaks(&original[source].cell_breaks))
         })
 }
 
@@ -786,13 +799,22 @@ fn keeps_row_group_breaks(
                     .is_some_and(|heading| !mutable_row_heading(heading))
             })
     };
+    let description_column = |column: usize| {
+        ordinary_header.is_some_and(|header| {
+            header
+                .cells
+                .get(column)
+                .is_some_and(|heading| heading == "説明")
+        })
+    };
+    let label_column = |column| text_column(column) && !description_column(column);
     let label = ordinary_header.map_or(Some(0), |header| {
-        (0..header.cells.len()).find(|&column| text_column(column))
+        (0..header.cells.len()).find(|&column| label_column(column))
     });
     let content_matches = if ordinary_header.is_some() {
         matches.match_unique(
-            row_content_keys(original, text_column),
-            row_content_keys(rewritten, text_column),
+            row_content_keys(original, label_column, |_| true),
+            row_content_keys(rewritten, label_column, |_| true),
         )
     } else {
         matches.match_unique(
@@ -811,18 +833,37 @@ fn keeps_row_group_breaks(
     {
         return false;
     }
-    let other_text_column = |column| text_column(column) && Some(column) != label;
-    let original_cells = unmatched_row_cells(
-        original,
-        |index| matches.targets[index].is_none(),
-        other_text_column,
-    );
-    let rewritten_cells =
-        unmatched_row_cells(rewritten, |index| !matches.used[index], other_text_column);
-    if !matches.match_unique(original_cells, rewritten_cells) {
+    let other_label_column = |column| label_column(column) && Some(column) != label;
+    if !match_unmatched_cells(original, rewritten, &mut matches, other_label_column) {
         return false;
     }
     if let Some(header) = ordinary_header {
+        // An explicit target or channel can contradict a row already paired
+        // by its receipt number or another unchanged label.
+        for heading in ["対象", "経路"] {
+            if let Some(column) = unique_column(header, heading)
+                && !matches.match_unique(
+                    row_labels(original, Some(column)),
+                    row_labels(rewritten, Some(column)),
+                )
+            {
+                return false;
+            }
+        }
+
+        if header.cells.iter().any(|heading| heading == "説明") {
+            // Description text can distinguish otherwise identical labels
+            // without overriding a match supported by independent columns.
+            let source = row_content_keys(original, text_column, |index| {
+                matches.targets[index].is_none()
+            });
+            let target = row_content_keys(rewritten, text_column, |index| !matches.used[index]);
+            if !matches.match_unique(source, target)
+                || !match_unmatched_cells(original, rewritten, &mut matches, description_column)
+            {
+                return false;
+            }
+        }
         if original.len() == rewritten.len()
             && (!match_description_subjects(header, original, rewritten, &mut matches)
                 || !match_unchanged_priorities(header, original, rewritten, &mut matches)
@@ -831,8 +872,9 @@ fn keeps_row_group_breaks(
             return false;
         }
         matches.match_remaining_in_same_structure();
+        let retained_label = label.or_else(|| unique_column(header, "説明"));
         if receipt_numbers.is_none()
-            && reuses_retained_row_label(original, rewritten, label, &matches)
+            && reuses_retained_row_label(original, rewritten, retained_label, &matches)
         {
             return false;
         }
