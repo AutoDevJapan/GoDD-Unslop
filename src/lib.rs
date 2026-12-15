@@ -787,14 +787,17 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
             return asserts_quotative_consequence(consequence);
         }
         // An adjacent quotative frame can carry the assertion instead.
-        if ["いう", "の", "思", "考", "認識"]
-            .iter()
-            .any(|prefix| frame.starts_with(prefix))
-        {
+        if starts_quotative_frame(frame) {
             return false;
         }
     }
     after_comma.is_some() || asserted_clause_ending(tail)
+}
+
+fn starts_quotative_frame(frame: &str) -> bool {
+    ["いう", "の", "思", "考", "認識"]
+        .iter()
+        .any(|prefix| frame.starts_with(prefix))
 }
 
 fn asserted_clause_ending(tail: &str) -> bool {
@@ -953,11 +956,17 @@ fn asserted_receipt_result(
     topic: Option<&str>,
 ) -> bool {
     let ending = sentence[predicate.end()..].trim_start();
-    if let Some(continuation) = ending.strip_prefix('が') {
-        return matches!(
-            receipt_check_after_contrast(continuation, topic),
-            ReceiptCheck::Confirmed
-        );
+    if let Some(continuation) = ending.strip_prefix(['が', '、', '，', ',']) {
+        let quoted = continuation
+            .trim_start()
+            .strip_prefix('と')
+            .map(str::trim_start)
+            .is_some_and(starts_quotative_frame);
+        return !quoted
+            && matches!(
+                receipt_check_in_continuation(continuation, topic),
+                ReceiptCheck::Confirmed
+            );
     }
     asserted_result_ending(ending, predicate.as_str().ends_with("確認済み"))
 }
@@ -970,7 +979,7 @@ fn asserted_result_ending(ending: &str, nominal: bool) -> bool {
                 .is_some_and(asserted_causal_continuation)
 }
 
-fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> ReceiptCheck {
+fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> ReceiptCheck {
     let sentence = continuation
         .split_inclusive(['。', '！', '？', '!', '?'])
         .next()
@@ -983,17 +992,27 @@ fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> Rece
             r"(?P<reference_kind>同じ|この|その|元の)\s*(?P<reference>{RECEIPT_MESSAGE}|件)"
         );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
+        let different_receipt = format!(r"{other}(?:でした|です|だった|だ)");
+        let other_origin =
+            format!(r"(?:別の|他の)\s*[\p{{Han}}\p{{Katakana}}ー]+からも{separator}");
+        let other_arrival = format!(
+            r"(?:{receipt_verb}|(?:届いて|来て)おり(?:ました|ます)
+                |(?P<arrival_link>(?:届いて|来て)(?:いて|おり)|届き|あり))"
+        );
         let negative = r"(?:ません(?:でした)?|なかった|ない)";
         let completed =
             format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
         regex::Regex::new(&format!(
-            r"(?x)(?:\A|[、，,]|ので){separator}
+            r"(?x)\A{separator}
                 (?:(?:実は|実際は|(?:照合し|確認し|調べ|確かめ)て){separator})?
                 (?:
-                    (?:(?:別の|追加の|他の|別件の)\s*(?P<other_topic>{RECEIPT_MESSAGE})
-                        | (?P<other_case>別件)){separator}[はがもを]
+                    (?:
+                        (?:(?:別の|追加の|他の|別件の)\s*|{other_origin})
+                            (?P<other_topic>{RECEIPT_MESSAGE})
+                        | (?P<other_case>別件)
+                    ){separator}[はがも]{separator}{other_arrival}
                     | (?:(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]{separator})?
-                        {other}(?:でした|です|だった|だ)
+                        {different_receipt}
                     | {reference}{separator}
                         (?:
                             (?:[はがも]{separator}{receipt_verb}{separator})?
@@ -1004,7 +1023,9 @@ fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> Rece
                                 | (?P<nominal_status>未確認|確認中|不明)(?P<copula>でした|です)?
                             )
                             | [はがも]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
-                            | (?:では|じゃ)(?:ありません(?:でした)?|なかった|ない(?:です)?)
+                            | (?:では|じゃ)
+                                (?:ありません(?:でした)?|なかった|ない(?:です)?
+                                    | なく{separator}{different_receipt})
                             | (?P<confirmed>
                                 (?:だ|である)と{separator}{completed}
                                 | でした|です|だった|だ
@@ -1018,16 +1039,48 @@ fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> Rece
         .expect("constant receipt continuation pattern")
     });
 
-    // Keep the original receipt's status separate from the most recent topic.
-    // Only a completed statement about that receipt can update its status.
+    // A competing topic needs its own asserted receipt. A mention of another
+    // item in a question, denial or condition leaves the reference in place.
     let mut status = ReceiptCheck::Confirmed;
     let mut other_topic = None;
-    for clause in pattern.captures_iter(sentence) {
+    let mut rest = sentence;
+    while !rest.is_empty() {
+        let Some(clause) = pattern.captures(rest) else {
+            rest = after_receipt_separator(rest);
+            continue;
+        };
+        let matched = clause.get(0).expect("the matched receipt clause");
+        let ending = rest[matched.end()..].trim_start();
+        let topic_only = clause.name("topic_only").is_some();
+        let arrival_link = clause.name("arrival_link").is_some();
+        let linked_arrival = arrival_link && pattern.is_match(ending);
+
+        // が after a finite predicate starts a clause without a comma.
+        // A continuing arrival form needs a recognizable clause after it.
+        rest = if linked_arrival {
+            ending
+        } else {
+            ending
+                .strip_prefix('が')
+                .filter(|_| !topic_only && !arrival_link)
+                .unwrap_or_else(|| after_receipt_separator(ending))
+        };
+
+        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none()
+            || clause
+                .name("confirmed")
+                .is_some_and(|m| m.as_str().ends_with("確認済み"));
+        let asserted = ending.starts_with(['、', '，', ','])
+            || linked_arrival
+            || !arrival_link && asserted_result_ending(ending, nominal);
+
         if let Some(other) = clause
             .name("other_topic")
             .or_else(|| clause.name("other_case"))
         {
-            other_topic = Some(other.as_str());
+            if asserted {
+                other_topic = Some(other.as_str());
+            }
             continue;
         }
 
@@ -1042,32 +1095,29 @@ fn receipt_check_after_contrast(continuation: &str, topic: Option<&str>) -> Rece
         } else {
             other_topic.is_none()
         };
-        if !about_original {
-            continue;
-        }
-        if clause.name("topic_only").is_some() {
+        if about_original && (topic_only || asserted) {
             other_topic = None;
-            continue;
-        }
-
-        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none()
-            || clause
-                .name("confirmed")
-                .is_some_and(|m| m.as_str().ends_with("確認済み"));
-        let asserted = clause.get(0).is_some_and(|m| {
-            let ending = sentence[m.end()..].trim_start();
-            ending.starts_with(['、', '，', ',']) || asserted_result_ending(ending, nominal)
-        });
-        if asserted {
-            other_topic = None;
-            status = if clause.name("confirmed").is_some() {
-                ReceiptCheck::Confirmed
-            } else {
-                ReceiptCheck::Pending
-            };
+            if !topic_only {
+                status = if clause.name("confirmed").is_some() {
+                    ReceiptCheck::Confirmed
+                } else {
+                    ReceiptCheck::Pending
+                };
+            }
         }
     }
     status
+}
+
+fn after_receipt_separator(text: &str) -> &str {
+    static SEPARATOR: OnceLock<regex::Regex> = OnceLock::new();
+    SEPARATOR
+        .get_or_init(|| {
+            regex::Regex::new(r"[、，,]|ので|(?:です|でした|ます|ました|ません|ない|なかった)が")
+                .expect("constant receipt clause separator")
+        })
+        .find(text)
+        .map_or("", |m| &text[m.end()..])
 }
 
 fn asks_about_next_action(statement: &str) -> bool {
