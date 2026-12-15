@@ -169,6 +169,27 @@ fn comparison_checks_reject_inversions_and_an_unspecific_decision() {
 }
 
 #[test]
+fn comparison_checks_the_shared_csv_method_in_both_orders() {
+    let original = "共有フォルダーにCSVを置きます";
+    assert!(EXAMPLE_OPTIONS.contains(original));
+    let mut mismatches = Vec::new();
+    for (method, expected) in [
+        ("共有フォルダーにはCSVを置きません", Err("B案")),
+        ("共有フォルダーにはCSVを置きます", Ok(())),
+        ("CSVを共有フォルダーに置きません", Err("B案")),
+        ("CSVを共有フォルダーに置きます", Ok(())),
+    ] {
+        let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
+        if actual != expected {
+            mismatches.push(format!(
+                "{method}\n  actual {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
 fn comparison_checks_reject_a_requirement_negated_after_a_comma() {
     let options = EXAMPLE_OPTIONS.replace(
         "閲覧権限の管理が必要です。",
@@ -1218,12 +1239,97 @@ fn comparison_checks_read_the_named_writer_after_a_finished_report() {
 }
 
 #[test]
+fn comparison_checks_apply_each_named_decision_after_a_report() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますかと聞かれた\n僕はB案にします\n僕はB案を選びません。B案でいいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\n僕はB案にします\n僕はB案を選びません。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。「B案にしますか？」と聞かれました\r\n僕はB案にします\r\n僕はB案を選びません。B案でいいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますかと聞かれた\n僕はB案にします。僕はB案を選びません。B案でいいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますかと聞かれた\n僕はB案にします\n同僚はB案を選びません。B案でいいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にしますか？と同僚から聞かれたため、\n僕はB案を選びません。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にしますか？と同僚から聞かれたので、\r\n僕はB案を選びません。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にしますか？と同僚から聞かれたため、\nB案を選びません。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ]);
+}
+
+#[test]
 fn comparison_checks_keep_a_withdrawal_when_a_colleague_quotes_the_recommendation() {
     let decision = "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は『来週から使いたいので、僕はB案がよいと思います。』と話しました。この案で進めてよいですか？";
     assert_eq!(
         check_comparison(EXAMPLE_OPTIONS, decision),
         Err("B案で進めてよいか")
     );
+}
+
+#[test]
+fn comparison_checks_attribute_recommendations_to_their_speaker() {
+    let mut mismatches = Vec::new();
+    for (decision, expected) in [
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。\n\n> 来週から使いたいので、僕はB案を勧めます。\n\nこの案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。\n\n> 同僚からコメントが届きました。\n来週から使いたいので、僕はB案を勧めます。\n\nこの案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は『来週から使いたいので、B案がよいと思っています』と伝えました。この案で進めてよいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "僕は『来週から使いたいので、B案がよいと思っています』と伝えました。この案で進めてよいですか？",
+            Ok(()),
+        ),
+        (
+            "僕は来週から使いたいので、B案を勧めます。この案で進めてよいですか？",
+            Ok(()),
+        ),
+    ] {
+        let actual = check_comparison(EXAMPLE_OPTIONS, decision);
+        if actual != expected {
+            mismatches.push(format!(
+                "{decision}\n  actual {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
 }
 
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
@@ -1296,10 +1402,10 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、\n]|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
-    if matches(
-        b,
-        &format!(r"共有フォルダー?に[\p{{Zs}}\t]*CSVを[\p{{Zs}}\t]*置きません{clause_end}"),
-    ) {
+    let folder = r"共有フォルダー?には?";
+    let space = r"[\p{Zs}\t]*";
+    let placement = format!(r"(?:{folder}{space}CSVを|CSVを{space}{folder}){space}");
+    if matches(b, &format!(r"{placement}置きません{clause_end}")) {
         return Err("B案");
     }
     for (text, pattern, meaning) in [
@@ -1357,12 +1463,12 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         r"|で進めたい|にしたい)(?:です|と思(?:う|います|っています)|と考えています)?",
     );
     // Keep the reason next to B's proposal so it cannot belong to another action.
-    let proposal_prefix = r"(?:(?:今回は|(?:僕|私)(?:は|としては))[、\s]*)?";
+    let proposal_prefix = r"(?:(?:今回は|(?:僕|私)(?:は|が|としては))[、\s]*)?";
     let reason_first = format!(
-        r"{next_week}(?:ので|から|ため|(?:です)?。\s*そのため)[、\s]*{proposal_prefix}{proposal}{sentence_end}"
+        r"{proposal_prefix}{next_week}(?:ので|から|ため|(?:です)?。\s*そのため)[、\s]*{proposal_prefix}{proposal}{sentence_end}"
     );
     let proposal_first = format!(
-        r"{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
+        r"{proposal_prefix}{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
     let (boundaries, writer_prefix, speaker) = writer_patterns();
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
@@ -1370,7 +1476,17 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         .into_iter()
         .filter_map(|pattern| {
             let regex = Regex::new(&pattern).unwrap();
-            regex.find_iter(&decision).last().map(|found| found.end())
+            regex
+                .find_iter(&decision)
+                .filter(|found| {
+                    // A reason or proposal inside someone else's statement cannot start here.
+                    decision[..found.start()]
+                        .rsplit(['。', '？', '?', '\n'])
+                        .next()
+                        .is_some_and(|prefix| prefix.trim().is_empty())
+                })
+                .last()
+                .map(|found| found.end())
         })
         .max()
         .ok_or("B案を選びたい理由")?;
@@ -1453,9 +1569,24 @@ fn comparison_clauses<'a>(
     })
 }
 
+fn without_markdown_quotes(text: &str) -> String {
+    let mut visible = String::with_capacity(text.len());
+    let mut copied_until = 0;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::BlockQuote(_))) && range.start >= copied_until {
+            visible.push_str(&text[copied_until..range.start]);
+            visible.push('\n');
+            copied_until = range.end;
+        }
+    }
+    visible.push_str(&text[copied_until..]);
+    visible
+}
+
 fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> String {
-    let decision = Regex::new(&format!(
-        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?決めました。"
+    let text = without_markdown_quotes(text);
+    let quote_attribution = Regex::new(&format!(
+        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?(?<action>決めました|伝えました)。"
     ))
     .unwrap();
     let mut visible = String::with_capacity(text.len());
@@ -1491,10 +1622,10 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
             .trim();
         if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
             && let Some(prefix) = speaker.captures(lead_in)
-            && let Some(attribution) = decision.captures(&text[copied_until..])
-            && (boundary.is_none()
-                || prefix.name("writer").is_some()
-                || attribution.name("writer").is_some())
+            && let Some(attribution) = quote_attribution.captures(&text[copied_until..])
+            && (prefix.name("writer").is_some()
+                || attribution.name("writer").is_some()
+                || (boundary.is_none() && &attribution["action"] == "決めました"))
         {
             if boundary.is_some()
                 && prefix.name("writer").is_none()
@@ -1597,37 +1728,46 @@ fn approval_target_from_statements(
     let mut choice = WriterChoice::Recommended;
     for sentence in closing[..target.start()].split_inclusive(SENTENCE_ENDS) {
         let joins_approval_question = !sentence.ends_with(SENTENCE_ENDS);
+        let sentence = sentence.trim_end_matches('。');
+        // Each line after the report needs its own speaker.
+        let (first_line, following) = reported_question
+            .find_iter(sentence)
+            .find_map(|report| {
+                let end = report.end();
+                let newline = next_line.find(&sentence[end..])?;
+                Some((&sentence[..end], Some(&sentence[end + newline.end()..])))
+            })
+            .unwrap_or((sentence, None));
+        let last_line = following.map_or(0, |text| text.split('\n').count());
+        let lines = std::iter::once(first_line)
+            .chain(following.into_iter().flat_map(|text| text.split('\n')));
+        let clauses = lines.enumerate().flat_map(|(line_index, line)| {
+            comparison_clauses(line, boundaries).enumerate().map(
+                move |(clause_index, (clause, concessive))| {
+                    let starts_new_line = line_index > 0 && clause_index == 0;
+                    let joins_approval = joins_approval_question && line_index == last_line;
+                    (clause, concessive, starts_new_line, joins_approval)
+                },
+            )
+        });
         let mut writer_continues = true;
-        for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), boundaries)
-        {
-            let implicit_writer = std::mem::take(&mut writer_continues);
+        for (clause, concessive, starts_new_line, joins_approval_question) in clauses {
+            let implicit_writer = std::mem::take(&mut writer_continues) && !starts_new_line;
             if concessive {
                 continue;
             }
             let (clause, implicit_writer) = if let Some(report) = reported_question.captures(clause)
             {
-                if let Some(continuation) = report.name("continuation") {
-                    let report_start = report.get(0).unwrap().start();
-                    let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
-                        || selection.is_match(clause);
-                    (
-                        &clause[continuation.end()..],
-                        implicit_writer && writer_in_report,
-                    )
-                } else {
-                    // The next line starts a separate statement with its own writer.
-                    let following = &clause[report.get(0).unwrap().end()..];
-                    let Some(line_start) = next_line.find(following) else {
-                        continue;
-                    };
-                    (
-                        following[line_start.end()..]
-                            .lines()
-                            .next()
-                            .unwrap_or_default(),
-                        false,
-                    )
-                }
+                let Some(continuation) = report.name("continuation") else {
+                    continue;
+                };
+                let report_start = report.get(0).unwrap().start();
+                let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
+                    || selection.is_match(clause);
+                (
+                    &clause[continuation.end()..],
+                    implicit_writer && writer_in_report,
+                )
             } else {
                 (clause, implicit_writer)
             };
