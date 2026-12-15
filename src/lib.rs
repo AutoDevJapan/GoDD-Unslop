@@ -1044,12 +1044,15 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let quoted_identity = format!(r"{identity_copula}とは?");
         let nominalized_identity =
             format!(r"(?:である|{identity_copula}{separator}という)こと[をはが]");
+        let identity_report = format!(
+            r"(?:のこと(?:でした|です)|いう{separator}報告[がは]{separator}{receipt_verb})"
+        );
         // Both identities use the same predicate ending. The subject and topic
         // determine which receipt a confirmed identity updates.
         let confirmed_identity = format!(
             r"(?:(?:{quoted_identity}|{nominalized_identity}){separator}{completed}
                 |(?:でした|です|だった|だ))
-                (?:{separator}と{separator}のこと(?:でした|です))?"
+                (?:{separator}と{separator}{identity_report})?"
         );
         let different_receipt = format!(r"{other}{confirmed_identity}");
         let identity_denial = format!(
