@@ -968,7 +968,7 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
             r"(?x)\A
                 {separator}(?:どうか{separator})?(?:を{separator})?
                 (?:確認し|調べ|確かめ)(?:ました|た)(?:ところ|結果){separator}
-                (?:(?:確かに|既に|すでに){separator})?
+                (?:(?:実際に|確かに|既に|すでに){separator})?
                 (?:(?:(?:この|その)\s*)?(?P<result_topic>{RECEIPT_MESSAGE})[がは]{separator})?
                 {verb}(?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?",
         ))

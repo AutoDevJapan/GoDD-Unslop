@@ -1463,6 +1463,29 @@ fn leading_action_reads_the_result_of_an_embedded_receipt_check() {
 }
 
 #[test]
+fn leading_action_checks_the_receipt_after_a_factual_adverb() {
+    let opening = "追加の対応がありました。";
+    let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
+    for adverb in ["実際に", "", "確かに"] {
+        for (outcome, expected) in [
+            ("届いていました。", 0),
+            ("届いていたかはまだ分かりませんでした。", 1),
+            ("届いていた場合は転送します。", 1),
+        ] {
+            let text = format!("{opening}{check}{adverb}{outcome}");
+            let locations: Vec<_> = analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|finding| finding.rule == "reader.result_location")
+                .map(|finding| (finding.start.byte, finding.end.byte))
+                .collect();
+            assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+        }
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [
