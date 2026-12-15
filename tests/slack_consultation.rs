@@ -900,6 +900,62 @@ fn comparison_checks_keep_attribution_at_clause_boundaries() {
     ]);
 }
 
+#[test]
+fn comparison_checks_respect_attribution_questions_and_withdrawals() {
+    assert_comparison_closings(&[
+        (
+            "B案は見送ります。同僚はA案にしますが、「B案を採用します」と僕が決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は見送ります。同僚はA案にします。「B案を採用します」と僕が決めました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にします。B案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案は選びません。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案を選びません。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。同僚は今回はB案に切り替え、この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。今回はB案に切り替え、A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "B案は見送ります。同僚はA案にしますが、「B案を採用します」と同僚が決めました。この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+    ]);
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1048,7 +1104,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
 
 const METHOD_NAMES: &str = r"A案|メール添付|B案|共有フォルダー?|C案|ダッシュボード";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SharingMethod {
     EmailAttachment,
     SharedFolder,
@@ -1062,6 +1118,29 @@ impl SharingMethod {
             "B案" | "共有フォルダ" | "共有フォルダー" => Some(Self::SharedFolder),
             "C案" | "ダッシュボード" => Some(Self::Dashboard),
             _ => None,
+        }
+    }
+}
+
+enum WriterChoice {
+    Recommended,
+    Chosen(SharingMethod),
+    Undecided,
+    Withdrawn,
+}
+
+impl WriterChoice {
+    fn method(&self) -> Option<SharingMethod> {
+        match self {
+            Self::Recommended => Some(SharingMethod::SharedFolder),
+            Self::Chosen(method) => Some(*method),
+            Self::Undecided | Self::Withdrawn => None,
+        }
+    }
+
+    fn mark_undecided(&mut self) {
+        if !matches!(self, Self::Withdrawn) {
+            *self = Self::Undecided;
         }
     }
 }
@@ -1092,7 +1171,10 @@ fn comparison_clauses<'a>(
 
 fn speaker_decision_text(text: &str, boundaries: &Regex, writer_prefix: &str) -> String {
     let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
-    let decision = Regex::new(r"\A[、\s]*と[、\s]*(?:[私僕][はが][、\s]*)?決めました。").unwrap();
+    let decision = Regex::new(&format!(
+        r"\A[、\s]*と[、\s]*(?<writer>{WRITER_SUBJECT})?決めました。"
+    ))
+    .unwrap();
     let mut visible = String::with_capacity(text.len());
     let mut quote_ends = Vec::new();
     let mut opening = None;
@@ -1124,17 +1206,23 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, writer_prefix: &str) ->
             .as_ref()
             .map_or(sentence, |end| &sentence[end.end()..])
             .trim();
-        let own_clause = speaker
-            .captures(lead_in)
-            .is_some_and(|prefix| boundary.is_none() || prefix.name("writer").is_some());
-        // A quote after a clause boundary needs an explicit writer subject.
-        if own_clause
-            && !quoted.contains(['「', '『', '。', '？', '?', '\n'])
-            && let Some(attribution) = decision.find(&text[copied_until..])
+        if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
+            && let Some(prefix) = speaker.captures(lead_in)
+            && let Some(attribution) = decision.captures(&text[copied_until..])
+            && (boundary.is_none()
+                || prefix.name("writer").is_some()
+                || attribution.name("writer").is_some())
         {
+            if boundary.is_some()
+                && prefix.name("writer").is_none()
+                && let Some(writer) = attribution.name("writer")
+            {
+                // Carry the speaker into the next clause when the quote names them afterward.
+                visible.push_str(writer.as_str());
+            }
             visible.push_str(quoted);
             visible.push('。');
-            copied_until += attribution.end();
+            copied_until += attribution.get(0).unwrap().end();
         } else {
             visible.push(opener);
             visible.push(ch);
@@ -1185,7 +1273,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             r"\A(?:(?:「」|『』)と聞かれたので[、\s]*)?{writer_prefix}",
             r"(?:(?:{methods})から[、\s]*)?",
             r"{alternative}(?<method>{methods})",
-            r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|[はを](?:採用し|見送り)|を選び)",
+            r"(?<action>に(?:切り替え|変更し|しま)|への切替|で進め|のまま進め|[はを](?:採用し|見送り|選び))",
         ),
         writer_prefix = writer_prefix,
         methods = METHOD_NAMES,
@@ -1198,8 +1286,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     ))
     .unwrap();
     // The preceding, checked recommendation starts this fixture at B.
-    let mut selected = Some(SharingMethod::SharedFolder);
-    let mut requires_reselection = false;
+    let mut choice = WriterChoice::Recommended;
     for sentence in closing[..target.start()].split_inclusive(SENTENCE_ENDS) {
         let joins_approval_question = !sentence.ends_with(SENTENCE_ENDS);
         let mut writer_continues = true;
@@ -1210,7 +1297,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
                 continue;
             }
             if implicit_writer && undecided.is_match(clause) {
-                selected = None;
+                choice.mark_undecided();
                 continue;
             }
             let Some(action) = selection
@@ -1219,8 +1306,15 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             else {
                 continue;
             };
+            if clause.ends_with(['？', '?', 'か']) {
+                // An earlier question can reopen a recommendation. A stated decision carries forward.
+                if matches!(choice, WriterChoice::Recommended) {
+                    choice.mark_undecided();
+                }
+                continue;
+            }
             if action.name("alternative").is_some() {
-                selected = None;
+                choice.mark_undecided();
                 continue;
             }
             let method = SharingMethod::from_name(&action["method"])?;
@@ -1233,26 +1327,23 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
                 ("採用し" | "選び" | "で進め" | "のまま進め", "ません")
                 | ("にしま", "せん")
                 | ("見送り", "ます" | "ました") => {
-                    if selected.as_ref() == Some(&method) {
-                        selected = None;
-                        requires_reselection = true;
+                    if choice.method() == Some(method) {
+                        choice = WriterChoice::Withdrawn;
                     }
                 }
                 // The writer's switch can form one sentence with the approval question.
                 ("に切り替え", "、") if joins_approval_question => {
-                    selected = Some(method);
-                    requires_reselection = false;
+                    choice = WriterChoice::Chosen(method);
                 }
                 ("にしま", "す" | "した")
                 | (
                     "に切り替え" | "に変更し" | "で進め" | "のまま進め" | "採用し" | "選び",
                     "ます" | "ました" | "て進めます",
                 ) => {
-                    selected = Some(method);
-                    requires_reselection = false;
+                    choice = WriterChoice::Chosen(method);
                 }
                 _ => {
-                    selected = None;
+                    choice.mark_undecided();
                     continue;
                 }
             }
@@ -1260,14 +1351,15 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             writer_continues = true;
         }
     }
-    if requires_reselection {
+    if matches!(choice, WriterChoice::Withdrawn) {
         return None;
     }
     if target.as_str() == "この案" {
-        return selected;
+        return choice.method();
     }
     let named = SharingMethod::from_name(target.as_str())?;
-    selected
+    choice
+        .method()
         .is_none_or(|method| method == named)
         .then_some(named)
 }
