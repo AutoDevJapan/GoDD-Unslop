@@ -906,14 +906,14 @@ fn receipt_check(statement: &str) -> Option<ReceiptCheck> {
     let check = verification.captures(statement)?;
     // The first sentence can give the result of an embedded receipt question.
     // A following sentence has already been excluded.
-    let confirmed =
-        if let (Some(question), Some(topic)) = (check.name("question"), check.name("topic")) {
-            reports_receipt_check_result(&statement[question.end()..], topic.as_str())
-        } else {
-            check
-                .name("confirmation")
-                .is_some_and(|m| asserted_clause_ending(&statement[m.end()..]))
-        };
+    let topic = check.name("topic").map(|m| m.as_str());
+    let confirmed = if let (Some(question), Some(topic)) = (check.name("question"), topic) {
+        reports_receipt_check_result(&statement[question.end()..], topic)
+    } else {
+        check
+            .name("confirmation")
+            .is_some_and(|m| asserted_receipt_result(statement, m, topic))
+    };
     Some(if confirmed {
         ReceiptCheck::Confirmed
     } else {
@@ -944,7 +944,73 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
         .is_none_or(|m| m.as_str() == topic)
         && result
             .get(0)
-            .is_some_and(|m| asserted_clause_ending(&tail[m.end()..]))
+            .is_some_and(|m| asserted_receipt_result(tail, m, Some(topic)))
+}
+
+fn asserted_receipt_result(
+    sentence: &str,
+    predicate: regex::Match<'_>,
+    topic: Option<&str>,
+) -> bool {
+    let ending = sentence[predicate.end()..].trim_start();
+    if let Some(continuation) = ending.strip_prefix('が') {
+        return !retracts_receipt_confirmation(continuation, topic);
+    }
+    asserted_result_ending(ending, predicate.as_str().ends_with("確認済み"))
+}
+
+fn asserted_result_ending(ending: &str, nominal: bool) -> bool {
+    asserted_clause_ending(ending)
+        || nominal
+            && ending
+                .strip_prefix("なので")
+                .is_some_and(asserted_causal_continuation)
+}
+
+fn retracts_receipt_confirmation(continuation: &str, topic: Option<&str>) -> bool {
+    // Check for a correction to this receipt within the same sentence.
+    // A separate subject can explain what happened next.
+    let sentence = continuation
+        .split_inclusive(['。', '！', '？', '!', '?'])
+        .next()
+        .unwrap_or_default();
+    static RECEIPT_CORRECTION: OnceLock<regex::Regex> = OnceLock::new();
+    let correction = RECEIPT_CORRECTION.get_or_init(|| {
+        let separator = r"[\s、，,]*";
+        let receipt_verb = receipt_check_verb_pattern();
+        let reference = format!(r"(?:同じ|この|その|元の)\s*(?P<reference>{RECEIPT_MESSAGE}|件)");
+        let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
+        let negative = r"(?:ません(?:でした)?|なかった|ない)";
+        regex::Regex::new(&format!(
+            r"(?x)(?:\A|[、，,])\s*(?:(?:実は|実際は){separator})?
+                (?:
+                    (?:(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]{separator})?
+                        {other}(?:でした|です|だった|だ)
+                    | {reference}{separator}
+                        (?:
+                            (?:なの)?か(?:どうか)?[はをが]?{separator}(?:まだ{separator})?
+                            (?:
+                                確認(?:(?:できて|して|されて)い|でき){negative}
+                                | (?P<nominal_status>未確認|確認中|不明)(?P<copula>でした|です)?
+                            )
+                            | [はが]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
+                            | (?:では|じゃ)(?:ありません(?:でした)?|なかった|ない(?:です)?)
+                        )
+                )",
+        ))
+        .expect("constant receipt correction pattern")
+    });
+    correction.captures_iter(sentence).any(|clause| {
+        let same_topic = clause
+            .name("reference")
+            .is_none_or(|m| m.as_str() == "件" || topic.is_none_or(|topic| m.as_str() == topic));
+        let nominal = clause.name("nominal_status").is_some() && clause.name("copula").is_none();
+        same_topic
+            && clause.get(0).is_some_and(|m| {
+                let ending = sentence[m.end()..].trim_start();
+                ending.starts_with(['、', '，', ',']) || asserted_result_ending(ending, nominal)
+            })
+    })
 }
 
 fn asks_about_next_action(statement: &str) -> bool {
@@ -981,7 +1047,7 @@ fn confirms_receipt_fact(fact: &str) -> bool {
             .expect("constant fact confirmation pattern")
         })
         .find(fact)
-        .is_some_and(|confirmed| asserted_clause_ending(&fact[confirmed.end()..]))
+        .is_some_and(|confirmed| asserted_receipt_result(fact, confirmed, None))
 }
 
 pub fn analyze(text: &str) -> Result<Analysis, Error> {
