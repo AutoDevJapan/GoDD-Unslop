@@ -739,7 +739,7 @@ fn continues_reported_utterance(rest: &str) -> bool {
                     | 言(?:いました|った) | [書聞](?:きました|いた))
                 | (?P<receipt_subject>
                     (?:{sender})?{message_subject}
-                    | (?:いう|の){message_subject}(?:{sender})?
+                    | (?:いう|の)(?P<quoted_receipt>{message_subject})(?:{sender})?
                 )
             )",
         ))
@@ -748,11 +748,19 @@ fn continues_reported_utterance(rest: &str) -> bool {
     if let Some(report) = report.captures(attribution) {
         return report.name("receipt_subject").is_none_or(|subject| {
             let predicate = &attribution[subject.end()..];
-            RECEIPT_VERBS.iter().any(|verb| {
+            let receipt_stated = RECEIPT_VERBS.iter().any(|verb| {
                 predicate
                     .strip_prefix(verb)
                     .is_some_and(asserted_receipt_boundary)
-            })
+            });
+            // A receipt can also be reported as the outcome of an embedded question.
+            receipt_stated
+                || report.name("quoted_receipt").is_some_and(|receipt| {
+                    matches!(
+                        receipt_check(&attribution[receipt.start()..]),
+                        Some(ReceiptCheck::Confirmed)
+                    )
+                })
         });
     }
 
@@ -903,7 +911,8 @@ fn receipt_check_verb_pattern() -> String {
     format!(r"(?:{completed}|(?:届いて|来て)い(?:ました|ます|た|る))")
 }
 
-fn receipt_check(statement: &str) -> Option<ReceiptCheck> {
+fn receipt_check(text: &str) -> Option<ReceiptCheck> {
+    let statement = text.split_inclusive(['。', '！', '？', '!', '?']).next()?;
     static RECEIPT_VERIFICATION: OnceLock<regex::Regex> = OnceLock::new();
     let verification = RECEIPT_VERIFICATION.get_or_init(|| {
         let separator = r"[\s、，,]*";
@@ -1065,11 +1074,11 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         // The comparison is part of the predicate when a subject precedes it.
         let comparison = format!(r"(?:{reference_kind})\s*(?:{message}){separator}");
         // A first-person subject identifies the reporter without changing the receipt topic.
-        let writer = format!(r"(?:(?:私|わたし|わたくし)[はがも]{separator})?");
+        let writer = r"(?:私|わたし|わたくし)[はがも]";
+        let introduction = r"実は|実際は|念のため(?:に)?|(?:照合し|確認し|調べ|確かめ)て";
         regex::Regex::new(&format!(
             r"(?x)\A{separator}
-                (?:{writer}(?:実は|実際は|(?:照合し|確認し|調べ|確かめ)て){separator})?
-                {writer}
+                (?:(?:{writer}|{introduction}){separator})*
                 (?:
                     (?:
                         (?:(?:別の|追加の|他の|別件の)\s*|{other_origin})

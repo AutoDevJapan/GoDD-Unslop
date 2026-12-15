@@ -1344,10 +1344,17 @@ fn leading_action_keeps_receipt_and_verification_when_the_writer_is_explicit() {
         ));
         assert_leading_action_count(&confirmed, 0);
 
-        let confirmed_after_writer = notice(&format!(
-            "届いていましたが、{unchecked}ので、{writer}照合して同じ問い合わせだと確認しました。"
-        ));
-        assert_leading_action_count(&confirmed_after_writer, 0);
+        for precaution in ["", "念のため", "念のため、", "念のために"] {
+            let verified = notice(&format!(
+                "届いていましたが、{unchecked}ので、{writer}{precaution}照合して同じ問い合わせだと確認しました。"
+            ));
+            assert_leading_action_count(&verified, 0);
+
+            let unverified = notice(&format!(
+                "届いていましたが、{unchecked}ので、{writer}{precaution}照合して同じ問い合わせかはまだ分かりませんでした。"
+            ));
+            assert_leading_action_count(&unverified, 1);
+        }
 
         let pending = notice(&format!(
             "届いていましたが、{writer}同じ問い合わせだとは確認できませんでした。"
@@ -1407,6 +1414,51 @@ fn leading_action_keeps_other_receipts_and_quoted_checks_separate() {
             locations.iter().all(|&range| range == (0, opening.len())),
             "{text:?}"
         );
+    }
+}
+
+#[test]
+fn leading_action_reads_the_result_of_an_embedded_receipt_check() {
+    let opening = "追加の対応がありました。";
+    let request = "申込書を確認してもらえますか？";
+    let receipt = "という問い合わせがあったかを調べたところ、";
+    for (rest, expected) in [
+        (format!("{request}{receipt}届いていました。"), 0),
+        (format!("「{request}」{receipt}届いていました。"), 0),
+        (format!("{request}{receipt}まだ分かりませんでした。"), 1),
+        (format!("{request}{receipt}メールが届いていました。"), 1),
+        (format!("{request}{receipt}届いていた場合は転送します。"), 1),
+        (
+            format!("{request}{receipt}届いていましたが、同じ問い合わせかはまだ分かりません。"),
+            1,
+        ),
+        (
+            format!("{request}その問い合わせがあったかを調べたところ、届いていました。"),
+            1,
+        ),
+        (
+            format!("{request}{receipt}まだ分かりませんでした。翌日届いたことを確認しました。"),
+            1,
+        ),
+        (
+            format!("{request}という問い合わせがあったら、転送します。"),
+            1,
+        ),
+        (
+            format!(
+                "{request}という問い合わせが届いていたかどうかを確かめた結果、確かに届いていました。"
+            ),
+            0,
+        ),
+    ] {
+        let text = format!("{opening}{rest}");
+        let findings = analyze(&text).unwrap().findings;
+        let locations: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .map(|finding| (finding.start.byte, finding.end.byte))
+            .collect();
+        assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
     }
 }
 
