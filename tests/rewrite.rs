@@ -882,6 +882,37 @@ fn ordinary_rewrite_checks_a_later_target_against_receipt_number_and_channel() {
 }
 
 #[test]
+fn reply_rewrite_keeps_targets_with_receipt_numbers_when_rows_are_omitted() {
+    let header = "| 受付番号 | 経路 | 対象 | 説明 |\n| --- | --- | --- | --- |";
+    let estimate = "| 101 | オンライン | 見積書 | 内容を確認しました。<br>控えを保存しました。 |";
+    let order = "| 102 | 窓口 | 発注書 | 発注書を送付しました。 |";
+    let original = format!("{header}\n{estimate}\n{order}");
+    let reversed = format!("{header}\n{order}\n{estimate}");
+    let omitted = format!("{header}\n{estimate}");
+    let conflicting = omitted.replace("| 見積書 |", "| 発注書 |");
+    let repeated_target = format!("{conflicting}\n{order}");
+    let swapped = format!(
+        "{conflicting}\n{}",
+        order.replace("| 発注書 |", "| 見積書 |")
+    );
+    assert!(
+        render_markdown(&omitted)
+            .contains("<td>101</td><td>オンライン</td><td>見積書</td><td>内容を確認しました。<br>")
+    );
+    assert!(
+        render_markdown(&conflicting).contains("<td>101</td><td>オンライン</td><td>発注書</td>")
+    );
+    let request = json!({"text": original, "question": "受付番号101の対象は何ですか？"});
+
+    for kept in [original, reversed, omitted] {
+        assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
+    }
+    for bad in [swapped, conflicting, repeated_target] {
+        assert!(finish(&request, &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
     let original = concat!(
         "| 状態 | 説明 |\n",
@@ -1623,28 +1654,33 @@ fn table_cell_breaks_do_not_relax_protection_of_other_markdown() {
 
 #[test]
 fn a_break_sharing_a_cell_with_inline_html_keeps_its_row_for_rewrites_and_answers() {
-    let original = concat!(
-        "| 操作 | 結果 |\n",
-        "| --- | --- |\n",
-        "| 受付 | <em>受付済み</em><br>確認メールを送信します。 |\n",
-        "| 変更 | <em>更新済み</em>案内を送信します。 |",
-    );
-    let kept = original.replace("確認メールを送信します。", "確認メールをお送りします。");
-    let moved = kept
-        .replace("</em><br>確認メール", "</em>確認メール")
-        .replace("</em>案内", "</em><br>案内");
-    assert!(
-        render_markdown(&kept)
-            .contains("<td>受付</td><td><em>受付済み</em><br>確認メールをお送りします。</td>")
-    );
-    assert!(render_markdown(&moved).contains("<td>変更</td><td><em>更新済み</em><br>"));
+    for tag in ["<br>", "<br />", "<br/>", "<BR />"] {
+        let original = format!(
+            "| 操作 | 結果 |\n| --- | --- |\n\
+             | 受付 | <em>受付済み</em>{tag}確認メールを送信します。 |\n\
+             | 変更 | <em>更新済み</em>案内を送信します。 |"
+        );
+        let kept = original.replace("確認メールを送信します。", "確認メールをお送りします。");
+        let moved = kept
+            .replace(&format!("</em>{tag}確認メール"), "</em>確認メール")
+            .replace("</em>案内", &format!("</em>{tag}案内"));
+        assert!(render_markdown(&original).contains(&format!(
+            "<td>受付</td><td><em>受付済み</em>{tag}確認メールを送信します。</td>"
+        )));
+        assert!(render_markdown(&kept).contains(&format!(
+            "<td>受付</td><td><em>受付済み</em>{tag}確認メールをお送りします。</td>"
+        )));
+        assert!(render_markdown(&moved).contains(&format!(
+            "<td>変更</td><td><em>更新済み</em>{tag}案内を送信します。</td>"
+        )));
 
-    for request in [
-        json!({"text": original}),
-        json!({"text": original, "question": "受付や予約変更の結果はどうなりますか？"}),
-    ] {
-        assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
-        assert!(finish(&request, &moved).is_err());
+        for request in [
+            json!({"text": original}),
+            json!({"text": original, "question": "受付や予約変更の結果はどうなりますか？"}),
+        ] {
+            assert_eq!(finish(&request, &kept).unwrap()["rewritten_text"], kept);
+            assert!(finish(&request, &moved).is_err(), "{tag}");
+        }
     }
 }
 
@@ -1671,7 +1707,7 @@ fn adding_a_table_cell_break_keeps_existing_html_in_other_cells() {
 fn reply_rewrite_only_allows_the_plain_break_tag_in_table_cells() {
     let original = RESERVATION_TABLE.replace("<br>", "");
     let request = json!({"text": original, "question": "予約できると何が表示されますか？"});
-    for tag in ["<br class=\"note\">", "<span>", "<br/>"] {
+    for tag in ["<br class=\"note\">", "<span>", "<br/>", "<br />", "<BR />"] {
         let revised = RESERVATION_TABLE.replace("<br>", tag);
         assert!(finish(&request, &revised).is_err(), "{tag}");
     }

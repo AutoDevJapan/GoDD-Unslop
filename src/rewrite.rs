@@ -119,22 +119,32 @@ fn section_at<'a, 'text>(
 #[derive(Default)]
 struct TableRow<'a> {
     cells: Vec<Cow<'a, str>>,
-    cell_breaks: CellBreaks,
+    cell_breaks: CellBreaks<'a>,
 }
 
-type CellBreaks = BTreeMap<usize, usize>;
+type CellBreaks<'a> = BTreeMap<(usize, &'a str), usize>;
 
 impl TableRow<'_> {
-    fn keeps_breaks(&self, original: &CellBreaks) -> bool {
+    fn keeps_breaks(&self, original: &CellBreaks<'_>) -> bool {
         original
             .iter()
-            .all(|(column, count)| self.cell_breaks.get(column).unwrap_or(&0) >= count)
+            .all(|(cell_break, count)| self.cell_breaks.get(cell_break).unwrap_or(&0) >= count)
     }
 }
 
 fn overlaps(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
     let index = ranges.partition_point(|item| item.end <= range.start);
     ranges.get(index).is_some_and(|item| item.start < range.end)
+}
+
+fn is_cell_break_tag(source: &str) -> bool {
+    source
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<br"))
+        && source
+            .strip_suffix('>')
+            .and_then(|tag| tag.get(3..))
+            .is_some_and(|suffix| matches!(suffix.trim_ascii(), "" | "/"))
 }
 
 fn editable_breaks(text: &str) -> EditableBreaks<'_> {
@@ -153,7 +163,10 @@ fn editable_breaks(text: &str) -> EditableBreaks<'_> {
             }
             Event::InlineHtml(_) | Event::Html(_) => {
                 let source = &text[range.clone()];
-                if excluded == 0 && matches!(event, Event::InlineHtml(_)) && source == "<br>" {
+                if excluded == 0
+                    && matches!(event, Event::InlineHtml(_))
+                    && is_cell_break_tag(source)
+                {
                     commonmark_breaks.push(range.clone());
                 }
                 html.push((range, source));
@@ -216,7 +229,17 @@ fn collect_editable_breaks<'a>(
     let prose_quotes = crate::quote_ranges(text, &prose);
     let answer_quotes =
         crate::quote_ranges_in_prose(text, &prose, true, QuoteScope::ConsecutiveParagraphs);
+    let is_break = |range: &Range<usize>, excluded| {
+        // Require the table parser to agree with the literal protection parser.
+        excluded == 0
+            && !overlaps(&prose_quotes, range)
+            && !overlaps(&answer_quotes, range)
+            && commonmark_breaks
+                .binary_search_by_key(&range.start, |item| item.start)
+                .is_ok_and(|index| commonmark_breaks[index] == *range)
+    };
     let mut row = TableRow::default();
+    let mut cell_break_ranges: Vec<Range<usize>> = Vec::new();
     let mut section = Vec::new();
     let mut list_depth = 0;
     let mut excluded = 0;
@@ -259,14 +282,15 @@ fn collect_editable_breaks<'a>(
                 in_paragraph = !in_cell;
                 first_break = breaks.ranges.len();
                 has_other_html = false;
+                cell_break_ranges.clear();
             }
             Event::End(TagEnd::TableCell | TagEnd::Paragraph) => {
                 if in_cell && excluded == 0 {
-                    let cell_breaks = &breaks.ranges[first_break..];
-                    if !cell_breaks.is_empty() {
-                        row.cell_breaks.insert(row.cells.len(), cell_breaks.len());
+                    for cell_break in &cell_break_ranges {
+                        let key = (row.cells.len(), &text[cell_break.clone()]);
+                        *row.cell_breaks.entry(key).or_default() += 1;
                     }
-                    row.cells.push(cell_source(text, range, cell_breaks));
+                    row.cells.push(cell_source(text, range, &cell_break_ranges));
                 }
                 // Keep the cell's break count, and use literal checks for
                 // edits to breaks alongside other HTML.
@@ -276,24 +300,19 @@ fn collect_editable_breaks<'a>(
                 in_cell = false;
                 in_paragraph = false;
             }
-            Event::InlineHtml(tag) if tag.as_ref() != "<br>" => has_other_html = true,
-            Event::HardBreak | Event::InlineHtml(_) => {
-                let in_scope = if matches!(event, Event::HardBreak) {
-                    in_paragraph
-                } else {
-                    in_cell
-                };
-                // Require the GFM parser to agree with the literal protection parser.
-                if in_scope
-                    && excluded == 0
-                    && !overlaps(&prose_quotes, &range)
-                    && !overlaps(&answer_quotes, &range)
-                    && commonmark_breaks
-                        .binary_search_by_key(&range.start, |item| item.start)
-                        .is_ok_and(|index| commonmark_breaks[index] == range)
+            Event::InlineHtml(tag) => {
+                let editable = tag.as_ref() == "<br>";
+                has_other_html |= !editable;
+                if in_cell && is_cell_break_tag(&text[range.clone()]) && is_break(&range, excluded)
                 {
-                    breaks.ranges.push(range);
+                    if editable {
+                        breaks.ranges.push(range.clone());
+                    }
+                    cell_break_ranges.push(range);
                 }
+            }
+            Event::HardBreak if in_paragraph && is_break(&range, excluded) => {
+                breaks.ranges.push(range);
             }
             _ => {}
         }
@@ -840,15 +859,9 @@ fn keeps_row_group_breaks(
     if let Some(header) = ordinary_header {
         // An explicit target or channel can contradict a row already paired
         // by its receipt number or another unchanged label.
-        for heading in ["対象", "経路"] {
-            if let Some(column) = unique_column(header, heading)
-                && !matches.match_unique(
-                    row_labels(original, Some(column)),
-                    row_labels(rewritten, Some(column)),
-                )
-            {
-                return false;
-            }
+        if !match_explicit_row_columns(header, original, rewritten, &mut matches, &["対象", "経路"])
+        {
+            return false;
         }
 
         if header.cells.iter().any(|heading| heading == "説明") {
@@ -889,8 +902,8 @@ fn keeps_row_group_breaks(
                 return false;
             }
         } else {
-            for (&column, &count) in &row.cell_breaks {
-                let required = ambiguous.entry(column).or_default();
+            for (&cell_break, &count) in &row.cell_breaks {
+                let required = ambiguous.entry(cell_break).or_default();
                 *required = (*required).max(count);
             }
         }
@@ -967,6 +980,69 @@ fn reuses_retained_row_label(
     })
 }
 
+fn match_explicit_row_columns(
+    header: &TableRow<'_>,
+    original: &[&TableRow<'_>],
+    rewritten: &[&TableRow<'_>],
+    matches: &mut Correspondence,
+    headings: &[&str],
+) -> bool {
+    headings
+        .iter()
+        .filter_map(|heading| unique_column(header, heading))
+        .all(|column| {
+            matches.match_unique(
+                row_labels(original, Some(column)),
+                row_labels(rewritten, Some(column)),
+            )
+        })
+}
+
+fn answer_row_identifiers_agree(original: Table<'_>, rewritten: Table<'_>) -> bool {
+    let header = &original[0];
+    let Some(target_column) = unique_column(header, "対象") else {
+        return true;
+    };
+    let original: Vec<_> = original[1..].iter().collect();
+    let rewritten: Vec<_> = rewritten[1..].iter().collect();
+    let mut matches = Correspondence::new(original.len(), rewritten.len());
+    let first_label = header
+        .cells
+        .first()
+        .is_some_and(|heading| heading != "説明" && !mutable_row_heading(heading))
+        .then_some(0);
+    // Work across the whole table so a target borrowed from an omitted row
+    // still conflicts with a retained identifier.
+    if !matches.match_unique(
+        row_labels(&original, first_label),
+        row_labels(&rewritten, first_label),
+    ) || !match_explicit_row_columns(
+        header,
+        &original,
+        &rewritten,
+        &mut matches,
+        &["受付番号", "経路", "対象"],
+    ) {
+        return false;
+    }
+
+    let known_targets: BTreeSet<_> = row_labels(&original, Some(target_column))
+        .map(|(value, _)| value)
+        .collect();
+    // A duplicate in the answer can hide a conflict from unique matching.
+    matches.targets.iter().enumerate().all(|(source, target)| {
+        target.is_none_or(|target| {
+            rewritten[target]
+                .cells
+                .get(target_column)
+                .is_none_or(|value| {
+                    !known_targets.contains(value.as_ref())
+                        || original[source].cells.get(target_column) == Some(value)
+                })
+        })
+    })
+}
+
 fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -> bool {
     if !table_has_breaks(original) {
         return true;
@@ -980,6 +1056,9 @@ fn keeps_table_breaks(original: Table<'_>, rewritten: Table<'_>, answer: bool) -
         return false;
     }
     if answer {
+        if !answer_row_identifiers_agree(original, rewritten) {
+            return false;
+        }
         // In an answer, rows may be omitted. Use a stable first column when
         // available and look for other unchanged cells to distinguish duplicates.
         let mut rewritten = rows_by_label(rewritten);
