@@ -1044,7 +1044,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         // Both identities use the same predicate ending. The subject and topic
         // determine which receipt a confirmed identity updates.
         let confirmed_identity = format!(
-            r"(?:{quoted_identity}{separator}{completed}
+            r"(?:(?:{quoted_identity}|である{RECEIPT_CHECK_COMPLEMENT}){separator}{completed}
                 |(?:でした|です|だった|だ)(?:と{separator}のこと(?:でした|です))?)"
         );
         let different_receipt = format!(r"{other}{confirmed_identity}");
