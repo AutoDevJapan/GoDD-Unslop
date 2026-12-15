@@ -120,6 +120,7 @@ fn comparison_checks_reject_inversions_and_an_unspecific_decision() {
         ("すぐに始められます", "すぐには始められません", "A案の長所"),
         ("手動で送ります", "手動で送る必要はありません", "A案の短所"),
         ("管理が必要です", "管理は不要です", "B案の短所"),
+        ("CSVを置きます", "CSVを置きません", "B案"),
         ("期間を絞り込めますが", "期間を絞り込めず", "C案の長所"),
         ("2週間かかります", "2週間もかかりません", "C案の短所"),
     ] {
@@ -1190,6 +1191,41 @@ fn comparison_checks_keep_report_continuations_on_the_same_line() {
     ]);
 }
 
+#[test]
+fn comparison_checks_read_the_named_writer_after_a_finished_report() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\n僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\r\n僕はA案を選びません。A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれました\nB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれたため、\nB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+    ]);
+}
+
+#[test]
+fn comparison_checks_keep_a_withdrawal_when_a_colleague_quotes_the_recommendation() {
+    let decision = "来週から使いたいので、僕はB案がよいと思います。B案は見送ります。同僚は『来週から使いたいので、僕はB案がよいと思います。』と話しました。この案で進めてよいですか？";
+    assert_eq!(
+        check_comparison(EXAMPLE_OPTIONS, decision),
+        Err("B案で進めてよいか")
+    );
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1260,6 +1296,12 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、\n]|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
+    if matches(
+        b,
+        &format!(r"共有フォルダー?に[\p{{Zs}}\t]*CSVを[\p{{Zs}}\t]*置きません{clause_end}"),
+    ) {
+        return Err("B案");
+    }
     for (text, pattern, meaning) in [
         (
             a,
@@ -1322,15 +1364,23 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let proposal_first = format!(
         r"{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
+    let (boundaries, writer_prefix, speaker) = writer_patterns();
+    let decision = speaker_decision_text(decision, &boundaries, &speaker);
     let recommendation_end = [reason_first, proposal_first]
         .into_iter()
         .filter_map(|pattern| {
             let regex = Regex::new(&pattern).unwrap();
-            regex.find_iter(decision).last().map(|found| found.end())
+            regex.find_iter(&decision).last().map(|found| found.end())
         })
         .max()
         .ok_or("B案を選びたい理由")?;
-    if approval_target(&decision[recommendation_end..]) != Some(SharingMethod::SharedFolder) {
+    if approval_target_from_statements(
+        &decision[recommendation_end..],
+        &boundaries,
+        &writer_prefix,
+        &speaker,
+    ) != Some(SharingMethod::SharedFolder)
+    {
         return Err("B案で進めてよいか");
     }
     Ok(())
@@ -1469,12 +1519,26 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
     visible
 }
 
-fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
+fn writer_patterns() -> (Regex, String, Regex) {
     let boundaries = Regex::new(CLAUSE_BOUNDARY).unwrap();
     let writer_prefix =
         format!(r"{DECISION_MODIFIERS}(?:(?<writer>{WRITER_SUBJECT}){DECISION_MODIFIERS})?");
     let speaker = Regex::new(&format!(r"\A{writer_prefix}\z")).unwrap();
-    let attributed = speaker_decision_text(after_recommendation, &boundaries, &speaker);
+    (boundaries, writer_prefix, speaker)
+}
+
+fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
+    let (boundaries, writer_prefix, speaker) = writer_patterns();
+    let statements = speaker_decision_text(after_recommendation, &boundaries, &speaker);
+    approval_target_from_statements(&statements, &boundaries, &writer_prefix, &speaker)
+}
+
+fn approval_target_from_statements(
+    statements: &str,
+    boundaries: &Regex,
+    writer_prefix: &str,
+    speaker: &Regex,
+) -> Option<SharingMethod> {
     let reported_question = Regex::new(concat!(
         r"(?<question>か|「」|『』)[？?]?",
         r"(?<report>[、 \t]*と[、 \t]*(?:[^、。！？!?\s]+(?:に|から)[、 \t]*)?",
@@ -1483,7 +1547,8 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     ))
     .unwrap();
     // A reported question's punctuation does not end the writer's sentence.
-    let attributed = reported_question.replace_all(&attributed, "$question$report$continuation");
+    let attributed = reported_question.replace_all(statements, "$question$report$continuation");
+    let next_line = Regex::new(r"\A[\p{Zs}\t]*\r?\n[\p{Zs}\t]*").unwrap();
     let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
@@ -1533,7 +1598,7 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     for sentence in closing[..target.start()].split_inclusive(SENTENCE_ENDS) {
         let joins_approval_question = !sentence.ends_with(SENTENCE_ENDS);
         let mut writer_continues = true;
-        for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), &boundaries)
+        for (clause, concessive) in comparison_clauses(sentence.trim_end_matches('。'), boundaries)
         {
             let implicit_writer = std::mem::take(&mut writer_continues);
             if concessive {
@@ -1541,17 +1606,28 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             }
             let (clause, implicit_writer) = if let Some(report) = reported_question.captures(clause)
             {
-                // The reported question leaves the choice alone. Evaluate its continuation.
-                let Some(continuation) = report.name("continuation") else {
-                    continue;
-                };
-                let report_start = report.get(0).unwrap().start();
-                let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
-                    || selection.is_match(clause);
-                (
-                    &clause[continuation.end()..],
-                    implicit_writer && writer_in_report,
-                )
+                if let Some(continuation) = report.name("continuation") {
+                    let report_start = report.get(0).unwrap().start();
+                    let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
+                        || selection.is_match(clause);
+                    (
+                        &clause[continuation.end()..],
+                        implicit_writer && writer_in_report,
+                    )
+                } else {
+                    // The next line starts a separate statement with its own writer.
+                    let following = &clause[report.get(0).unwrap().end()..];
+                    let Some(line_start) = next_line.find(following) else {
+                        continue;
+                    };
+                    (
+                        following[line_start.end()..]
+                            .lines()
+                            .next()
+                            .unwrap_or_default(),
+                        false,
+                    )
+                }
             } else {
                 (clause, implicit_writer)
             };
