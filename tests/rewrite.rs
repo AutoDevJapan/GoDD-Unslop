@@ -913,6 +913,66 @@ fn reply_rewrite_keeps_targets_with_receipt_numbers_when_rows_are_omitted() {
 }
 
 #[test]
+fn reply_rewrite_preserves_the_identifier_values_of_retained_rows() {
+    let header = "| 対象 | 受付番号 | 経路 | 説明 |\n| --- | --- | --- | --- |";
+    let estimate =
+        "| 見積書 | 101 | オンライン | 見積書を確認しました。<br />控えを保存しました。 |";
+    let order = "| 発注書 | 102 | 窓口 | 発注書を送付しました。 |";
+    let original = format!("{header}\n{estimate}\n{order}");
+    let short_estimate =
+        "| 見積書 | 101 | オンライン | 見積書を点検しました。<br />写しを保管しました。 |";
+    let request = json!({"text": original, "question": "受付番号ごとの対象は何ですか？"});
+
+    let reordered = format!("{header}\n{order}\n{short_estimate}");
+    assert_eq!(
+        finish(&request, &reordered).unwrap()["rewritten_text"],
+        reordered
+    );
+    for (from, other) in [("| 101 |", "| 102 |"), ("| オンライン |", "| 窓口 |")] {
+        let changed = format!("{header}\n{}\n{order}", short_estimate.replace(from, other));
+        assert!(finish(&request, &changed).is_err(), "{changed}");
+    }
+
+    let shared = original.replace("| 窓口 |", "| オンライン |");
+    let shared_reply = reordered.replace("| 窓口 |", "| オンライン |");
+    let request = json!({"text": shared, "question": "受付番号ごとの対象は何ですか？"});
+    assert_eq!(
+        finish(&request, &shared_reply).unwrap()["rewritten_text"],
+        shared_reply
+    );
+}
+
+#[test]
+fn reply_rewrite_retains_breaks_only_in_the_answered_rows() {
+    let header = "| 対象 | 受付番号 | 経路 | 説明 |\n| --- | --- | --- | --- |";
+    let estimate =
+        "| 見積書 | 101 | オンライン | 見積書を確認しました。<br />控えを保存しました。 |";
+    let short = "| 見積書 | 101 | オンライン | 見積書を点検しました。<br />写しを保管しました。 |";
+    let kept = format!("{header}\n{short}");
+    let without_break = kept.replace("<br />", "");
+
+    for tag in ["<br>", "<br />"] {
+        let original = format!(
+            "<em>受付の案内</em>\n\n{header}\n{estimate}\n\
+             | 発注書 | 102 | 窓口 | 発注書を送付しました。{tag}発送日を記録しました。 |"
+        );
+        let request = json!({"text": original, "question": "受付番号101の対象は何ですか？"});
+        let reply = format!("<em>受付の案内</em>\n\n{kept}");
+        let lost_break = format!("<em>受付の案内</em>\n\n{without_break}");
+        assert!(render_markdown(&reply).contains("<td>見積書を点検しました。<br />"));
+        assert_eq!(finish(&request, &reply).unwrap()["rewritten_text"], reply);
+        assert!(finish(&request, &lost_break).is_err());
+        assert!(finish(&request, &kept).is_err());
+    }
+
+    let order = "| 発注書 | 102 | 窓口 | 発注書を送付しました。 |";
+    let original = format!("{header}\n{estimate}\n{order}");
+    let request = json!({"text": original, "question": "受付番号102の対象は何ですか？"});
+    let reply = format!("{header}\n{order}");
+    assert_eq!(finish(&request, &reply).unwrap()["rewritten_text"], reply);
+}
+
+#[test]
 fn ordinary_rewrite_keeps_a_break_with_an_unchanged_status_after_reordering() {
     let original = concat!(
         "| 状態 | 説明 |\n",
