@@ -1182,6 +1182,11 @@ fn comparison_checks_keep_report_continuations_on_the_same_line() {
             Some(SharingMethod::SharedFolder),
             Ok(()),
         ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれた　 ため、 　僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
     ]);
 }
 
