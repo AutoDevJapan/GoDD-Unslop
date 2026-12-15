@@ -900,6 +900,7 @@ enum ReceiptCheck {
 
 const RECEIPT_CHECK_COMPLEMENT: &str = r"(?:と|こと[をはが])";
 const COMPLETED_CHECK: &str = r"確認(?:(?:でき|し)(?:ました|た)|済み(?:です)?)";
+const RECEIPT_REVIEW_OUTCOME: &str = r"(?:ました|た)(?:ところ|結果)";
 const RECEIPT_ACCURACY_QUESTION: &str = r"(?:
     (?:お)?間違い(?:\s*[がは])?\s*(?:ない(?:です)?|なかった|ありません)
     | 合ってい(?:ます|ました|る|た)
@@ -970,7 +971,7 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
         regex::Regex::new(&format!(
             r"(?x)\A
                 {separator}(?:どうか{separator})?(?:を{separator})?
-                (?:確認し|調べ|確かめ)(?:ました|た)(?:ところ|結果){separator}
+                (?:確認し|調べ|確かめ){RECEIPT_REVIEW_OUTCOME}{separator}
                 (?:{adverb}{result_topic})?
                 {adverb}(?P<result_predicate>
                     {verb}(?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?
@@ -1083,8 +1084,8 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let manner = r"よく|詳しく|改めて";
         let review = format!(
             r"(?:(?:{manner}){separator})?(?:
-                (?:見|調べ|確かめ)(?:ると|て)
-                |(?:照合|確認)(?:すると|して)
+                (?:見|調べ|確かめ)(?:ると|て|{RECEIPT_REVIEW_OUTCOME})
+                |(?:照合|確認)(?:すると|し(?:て|{RECEIPT_REVIEW_OUTCOME}))
             )"
         );
         regex::Regex::new(&format!(

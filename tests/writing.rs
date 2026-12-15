@@ -1514,38 +1514,44 @@ fn leading_action_reads_review_outcomes_with_or_without_a_comma() {
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
     for topic in ["その問い合わせは", ""] {
         for lead in [
-            "",
             "よく見ると",
-            "よく見ると、",
             "よく見て",
             "改めて見ると",
             "詳しく確かめて",
             "私も念のためよく見て",
             "確認すると",
-            "確認すると、",
+            "確認したところ",
             "照合すると",
-            "照合すると、",
+            "照合した結果",
             "調べると",
             "確かめると",
         ] {
-            for (outcome, expected) in [
-                ("別件でした。", 1),
-                ("同じ問い合わせでした。", 0),
-                ("別件だった場合は転送します。", 0),
-                ("同じ問い合わせかはまだ分かりません。", 1),
-                ("別件も届いていました。", 0),
-                ("別の問い合わせも届いていて、それは別件でした。", 0),
-            ] {
-                let text =
-                    format!("{opening}{check}{topic}実際に届いていましたが、{lead}{outcome}");
-                let locations: Vec<_> = analyze(&text)
-                    .unwrap()
-                    .findings
-                    .iter()
-                    .filter(|finding| finding.rule == "reader.result_location")
-                    .map(|finding| (finding.start.byte, finding.end.byte))
-                    .collect();
-                assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+            for comma in ["", "、"] {
+                for (outcome, expected) in [
+                    ("別件でした。", 1),
+                    ("元の問い合わせは届いていませんでした。", 1),
+                    ("同じ問い合わせかはまだ分かりません。", 1),
+                    ("同じ問い合わせでした。", 0),
+                    ("別件だった場合は転送します。", 0),
+                    ("別件も届いていました。", 0),
+                    ("別の問い合わせも届いていて、それは別件でした。", 0),
+                    (
+                        "別の問い合わせも届いていて、それは別件でしたが、元の問い合わせは届いていませんでした。",
+                        1,
+                    ),
+                ] {
+                    let text = format!(
+                        "{opening}{check}{topic}実際に届いていましたが、{lead}{comma}{outcome}"
+                    );
+                    let locations: Vec<_> = analyze(&text)
+                        .unwrap()
+                        .findings
+                        .iter()
+                        .filter(|finding| finding.rule == "reader.result_location")
+                        .map(|finding| (finding.start.byte, finding.end.byte))
+                        .collect();
+                    assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+                }
             }
         }
     }
