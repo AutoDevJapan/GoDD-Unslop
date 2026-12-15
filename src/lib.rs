@@ -1038,7 +1038,16 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                 |{implicit_subject})"
         );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
-        let different_receipt = format!(r"{other}(?:でした|です|だった|だ)");
+        let completed =
+            format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
+        let quoted_identity = r"(?:だ|である)とは?";
+        // Both identities use the same predicate ending. The subject and topic
+        // determine which receipt a confirmed identity updates.
+        let confirmed_identity = format!(
+            r"(?:{quoted_identity}{separator}{completed}
+                |(?:でした|です|だった|だ)(?:と{separator}のこと(?:でした|です))?)"
+        );
+        let different_receipt = format!(r"{other}{confirmed_identity}");
         let identity_denial = format!(
             r"(?:では|じゃ)(?:ありません(?:でした)?|なかった|ない(?:です)?
                 |なく{separator}{different_receipt})"
@@ -1062,10 +1071,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                 |(?P<receiving_link>{receiving_stem}(?:いて|おり)?|受け取り|{formal_receipt}))"
         );
         let negative = r"(?:ません(?:でした)?|なかった|ない)";
-        let completed =
-            format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
         let embedded_question = r"(?:なの|の)?か(?:どうか)?[はをが]?";
-        let quoted_identity = r"(?:だ|である)とは?";
         let uncertain = format!(
             r"(?:{embedded_question}|{quoted_identity}){separator}(?:まだ{separator})?
                 (?:
@@ -1074,8 +1080,6 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                     | (?:未確認|確認中|不明)(?:でした|です)?
                 )"
         );
-        let confirmed_identity =
-            format!(r"{quoted_identity}{separator}{completed}|でした|です|だった|だ");
         // The comparison is part of the predicate when a subject precedes it.
         let comparison = format!(r"(?:{reference_kind})\s*(?:{message}){separator}");
         // Read the reporter and review lead-in before deciding what the receipt clause asserts.

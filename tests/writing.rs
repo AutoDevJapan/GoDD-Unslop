@@ -1558,6 +1558,44 @@ fn leading_action_reads_review_outcomes_with_or_without_a_comma() {
 }
 
 #[test]
+fn leading_action_distinguishes_confirmed_identity_corrections_from_other_receipts() {
+    let opening = "追加の対応がありました。";
+    let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
+    for lead in ["確認したところ", "確認したところ、"] {
+        for (outcome, expected) in [
+            ("別件だと分かりました。", 1),
+            ("別件だったとのことです。", 1),
+            ("別件でしたとのことでした。", 1),
+            ("別件だと分かったら転送します。", 0),
+            ("別件だったとのことでしたら転送します。", 0),
+            ("別件だと確認できませんでした。", 0),
+            ("同じ問い合わせだと分かりました。", 0),
+            ("同じ問い合わせかはまだ分かりません。", 1),
+            ("別の問い合わせも届いていました。", 0),
+            (
+                "別の問い合わせも届いていて、それは別件だったとのことです。",
+                0,
+            ),
+            (
+                "別の問い合わせも届いていて、それは別件だと分かりましたが、元の問い合わせは届いていませんでした。",
+                1,
+            ),
+        ] {
+            let text =
+                format!("{opening}{check}その問い合わせは実際に届いていましたが、{lead}{outcome}");
+            let locations: Vec<_> = analyze(&text)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|finding| finding.rule == "reader.result_location")
+                .map(|finding| (finding.start.byte, finding.end.byte))
+                .collect();
+            assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+        }
+    }
+}
+
+#[test]
 fn leading_action_keeps_requests_before_a_receipt_accuracy_condition() {
     let request = "夕方までに申込書を確認してもらえますか？";
     for (ending, expected) in [
