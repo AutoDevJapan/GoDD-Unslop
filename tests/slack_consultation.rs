@@ -1078,6 +1078,62 @@ fn comparison_checks_separate_a_reported_question_from_the_following_statement()
     ]);
 }
 
+#[test]
+fn comparison_checks_distinguish_ask_reports_and_causal_follow_ups() {
+    assert_comparison_closings(&[
+        (
+            "A案にします。B案にしますか、と尋ねられました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか、と尋ねられました。B案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。「B案にしますか」と尋ねられました。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれたため、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。B案にしますか？と同僚から聞かれたので、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "B案にしますか？と同僚から尋ねられました。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+        (
+            "A案にします。「B案にしますか？」と同僚に尋ねられたため、僕はA案を選びません。A案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にしますか？この案で進めてよいですか？",
+            None,
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。同僚は「B案にしますか」と尋ねられたため、B案にします。この案で進めてよいですか？",
+            Some(SharingMethod::EmailAttachment),
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "A案にします。「B案にしますか」と同僚から尋ねられたため、僕はB案にします。この案で進めてよいですか？",
+            Some(SharingMethod::SharedFolder),
+            Ok(()),
+        ),
+    ]);
+}
+
 fn assert_comparison_closings(cases: &[(&str, Option<SharingMethod>, Result<(), &'static str>)]) {
     let (recommendation, _) = EXAMPLE_DECISION.split_once('\n').unwrap();
     let mut mismatches = Vec::new();
@@ -1365,11 +1421,13 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
     let attributed = speaker_decision_text(after_recommendation, &boundaries, &speaker);
     let reported_question = Regex::new(concat!(
         r"(?<question>か|「」|『』)[？?]?",
-        r"(?<report>[、 \t]*と[、 \t]*(?:[^、。！？!?\s]+(?:に|から)[、 \t]*)?聞かれ(?:ました|た))",
+        r"(?<report>[、 \t]*と[、 \t]*(?:[^、。！？!?\s]+(?:に|から)[、 \t]*)?",
+        r"(?:聞かれ|尋ねられ)(?:ました|た))",
+        r"(?<continuation>[ \t]*(?:ので|ため)[、 \t]*)?",
     ))
     .unwrap();
     // A reported question's punctuation does not end the writer's sentence.
-    let attributed = reported_question.replace_all(&attributed, "$question$report");
+    let attributed = reported_question.replace_all(&attributed, "$question$report$continuation");
     let after_recommendation = attributed.trim();
     let closing = after_recommendation
         .trim_end_matches(['。', '？', '?'])
@@ -1425,16 +1483,17 @@ fn approval_target(after_recommendation: &str) -> Option<SharingMethod> {
             if concessive {
                 continue;
             }
-            let (clause, implicit_writer) = if let Some(report) = reported_question.find(clause) {
-                // The report leaves the choice alone. Read what follows the causal connector.
-                let Some(following) = clause[report.end()..].trim_start().strip_prefix("ので")
-                else {
+            let (clause, implicit_writer) = if let Some(report) = reported_question.captures(clause)
+            {
+                // The reported question leaves the choice alone. Evaluate its continuation.
+                let Some(continuation) = report.name("continuation") else {
                     continue;
                 };
-                let writer_in_report = speaker.is_match(clause[..report.start()].trim_end())
+                let report_start = report.get(0).unwrap().start();
+                let writer_in_report = speaker.is_match(clause[..report_start].trim_end())
                     || selection.is_match(clause);
                 (
-                    following.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace()),
+                    clause[continuation.end()..].trim_start(),
                     implicit_writer && writer_in_report,
                 )
             } else {
