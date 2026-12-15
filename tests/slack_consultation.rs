@@ -393,6 +393,38 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             Ok(()),
         ),
         (
+            "共有フォルダーにCSVを置きます。しかし、置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\nしかし、\r\n置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\n\nしかし、置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nただ、置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、同僚は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\nしかし、\r\n置きません",
+            Ok(()),
+        ),
+        (
             "共有フォルダーにCSVを置きます。共有フォルダーにCSVを置きませんが、別の方法で共有します",
             Err("B案"),
         ),
@@ -2105,9 +2137,12 @@ fn keeps_shared_csv_placement(
 fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> bool {
     let (earlier_lines, current_line) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
     let current_line = current_line.trim();
+    let placement_intro = |text: &str| {
+        is_recommendation_intro(text) || matches!(text.trim_end_matches('、'), "しかし" | "ただ")
+    };
     let current_line = match current_line.split_once('、') {
-        Some((intro, rest)) if is_recommendation_intro(intro.trim()) => rest.trim_start(),
-        _ if is_recommendation_intro(current_line) => "",
+        Some((intro, rest)) if placement_intro(intro.trim()) => rest.trim_start(),
+        _ if placement_intro(current_line) => "",
         _ => current_line,
     };
     let current_line = current_line
@@ -2129,7 +2164,7 @@ fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> 
         if line.is_empty() {
             break;
         }
-        if is_recommendation_intro(line) {
+        if placement_intro(line) {
             continue;
         }
         if speaker_topic.is_match(line) {
