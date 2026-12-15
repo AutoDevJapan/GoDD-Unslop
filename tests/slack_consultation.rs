@@ -392,6 +392,72 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました \r\n \t\r\n置きません",
             Ok(()),
         ),
+        (
+            "共有フォルダーにCSVを置きます。共有フォルダーにCSVを置きませんが、別の方法で共有します",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。共有フォルダーにCSVを置きません。別の方法で共有します",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」\nと決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」\r\nと決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」\n\nと決めました",
+            Err("B案"),
+        ),
+        ("まずは、共有フォルダーにCSVを置きます", Ok(())),
+        ("最終的に共有フォルダーにCSVを置きます", Ok(())),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\r\nまずは資料を確認し、\r\n共有フォルダーにCSVを置きます",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\r\nまずは資料を確認し、\r\n僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました\n\n僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「共有フォルダーにCSVを置きます」と決めました\r\n\r\n僕は共有フォルダーにCSVを置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」\r\n \t\r\nと決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。「共有フォルダーにCSVを置きます」\nと同僚が決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は「共有フォルダーにCSVを置きます」\nと決めました\r\n僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\nまずは資料を確認し、\n共有フォルダーにCSVを置きます",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\r\n資料を確認しました。\r\nまずは、共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。同僚は\r\nまずは資料を確認し、\r\nまずは、僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -451,6 +517,14 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
         (
             "共有フォルダーにCSVを置かない\n各自で見られますが、閲覧権限の管理が必要です。",
             Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きますが、閲覧権限の管理が必要です。各自で見られます。",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。閲覧権限の管理が必要です。各自で見られます。",
+            Ok(()),
         ),
     ] {
         let actual = check_comparison(
@@ -2030,9 +2104,15 @@ fn keeps_shared_csv_placement(
 
 fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> bool {
     let (earlier_lines, current_line) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
+    let current_line = current_line.trim();
+    let current_line = match current_line.split_once('、') {
+        Some((intro, rest)) if is_recommendation_intro(intro.trim()) => rest.trim_start(),
+        _ if is_recommendation_intro(current_line) => "",
+        _ => current_line,
+    };
     let current_line = current_line
-        .trim()
-        .trim_start_matches("やはり")
+        .strip_prefix("やはり")
+        .unwrap_or(current_line)
         .trim_start_matches(['、', ' '])
         .trim_end_matches('、')
         .trim_end();
@@ -2042,11 +2122,24 @@ fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> 
     if identity.name("writer").is_some() {
         return true;
     }
-    earlier_lines
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_none_or(|line| !speaker_topic.is_match(line.trim()) || speaker.is_match(line.trim()))
+
+    // A topic or comma can extend the same speaker across successive soft line breaks.
+    for line in earlier_lines.lines().rev() {
+        let line = line.trim();
+        if line.is_empty() {
+            break;
+        }
+        if is_recommendation_intro(line) {
+            continue;
+        }
+        if speaker_topic.is_match(line) {
+            return speaker.is_match(line);
+        }
+        if !line.ends_with('、') {
+            break;
+        }
+    }
+    true
 }
 
 // These phrases introduce the recommendation without naming a speaker.
@@ -2177,7 +2270,7 @@ fn without_markdown_quotes(text: &str) -> String {
 fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> String {
     let text = without_markdown_quotes(text);
     let quote_attribution = Regex::new(&format!(
-        r"\A[、\p{{Zs}}\t]*と[、\p{{Zs}}\t]*(?<writer>{WRITER_SUBJECT}[、\p{{Zs}}\t]*)?(?<action>決めました|伝えました)(?:。|(?<layout>[\p{{Zs}}\t]*(?:\r?\n|\z)))"
+        r"\A[、\p{{Zs}}\t]*(?:\r?\n[\p{{Zs}}\t]*)?と[、\p{{Zs}}\t]*(?<writer>{WRITER_SUBJECT}[、\p{{Zs}}\t]*)?(?<action>決めました|伝えました)(?:。|(?<layout>[\p{{Zs}}\t]*(?:\r?\n|\z)))"
     ))
     .unwrap();
     let mut visible = String::with_capacity(text.len());
