@@ -737,6 +737,7 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     static CONTACT: OnceLock<regex::Regex> = OnceLock::new();
     static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
     static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
+    static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let condition = CONDITION.get_or_init(|| {
         regex::Regex::new(r"場合(?:に)?[は、，,]|あれば|あったら|(?:あり|ござい)ましたら")
             .expect("constant conditional request pattern")
@@ -765,18 +766,34 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     });
     let other_actor = OTHER_ACTOR.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚|お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))",
+            r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚)",
             r"(?:側?(?:にて|で|[がはも])|の[^を、，,]*\z|に[^を、，,]*いただ)|",
+            r"(?:お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))(?:[がは]|の[^を、，,]*\z)|",
             r"(?:システム|ツール|プログラム)(?:側)?(?:が|で|にて)自動|",
-            r"(?:到着|完了|終了|納品済み)の(?:うえ|上)",
+            r"(?:到着|完了|終了|納品済み)の(?:うえ|上)|",
+            r"(?:いつも|平素より|日頃から|日頃より).*?ご(?:利用|愛顧|支援|協力)いただき\z",
         ))
         .expect("separate actor or event before a condition")
     });
+    // In 「当社で作成した資料を確認」 the first actor authored the material.
+    // Only an actor in the main clause governs the check.
+    let relative_object = RELATIVE_OBJECT.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:した|された|いただいた|済んだ|する|したい|送る)[\p{Han}ァ-ヿA-Za-z0-9の]+を",
+        )
+        .expect("modified object before a request")
+    });
     let lead = &sentence[..found.start()];
-    !lead
-        .split(RECEIPT_COMMAS)
-        .map(str::trim)
-        .any(|clause| step.is_match(clause) && !other_actor.is_match(clause))
+    !lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
+        if !step.is_match(clause) {
+            return false;
+        }
+        let action = relative_object
+            .find_iter(clause)
+            .last()
+            .map_or(clause, |object| &clause[object.end()..]);
+        !other_actor.is_match(action)
+    })
 }
 
 /// A sign-off is not a new request unless it names a task or object.
@@ -794,9 +811,12 @@ fn is_sign_off(sentence: &str) -> bool {
     // a sign-off separately. A polite introduction can include a modifier.
     let courtesy = COURTESY.get_or_init(|| {
         regex::Regex::new(concat!(
+            r"(?:手数|恐縮|ご面倒|恐れ入り|おかけし|おかけいたし|申し訳あり|すみ|すい|失礼し|",
+            r"お忙しい(?:とは|かと)存じ|(?:寒|暑|涼し|暖か|遅)くなり)",
             r"(?:ます|です|ません|ました|でした)(?:が|けれども?|けど)\z|",
             r"\A(?:以上|(?:それ)?では|改めて|引き続き|取り急ぎ|今後とも|何卒|どうぞ|",
-            r"(?:(?:[今来本翌毎]|再来)(?:日|回|週|月|年|年度|週末)|今後|明日|これから|引き続き)も|",
+            r"(?:お手数ながら|悪いけど)|",
+            r"(?:(?:[今来本翌毎]|再来)(?:日|回|週|月|年|年度|週末)|年末年始|週明け|今後|明日|これから|引き続き)(?:以降)?も|",
             r"皆(?:さま|様|さん)|各位|[\p{Han}ァ-ヿ]+(?:さん|様|氏|一同))+\z",
         ))
         .expect("courtesy before a salutation")
