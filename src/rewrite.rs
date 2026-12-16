@@ -1631,21 +1631,20 @@ fn refers_to_post(lead: &str) -> bool {
     // verb. Do not silently discard an unrecognized topic before a comma.
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド|返信)",
+            r"(?:\A(?:この)?|の)(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド|返信)",
             r"(?:に?[はをも]|について|に関して|の件|のこと|のほう|(?:なん)?ですが|に\z|\z)",
         ))
         .expect("valid layout subject")
     });
-    // Match a complete topic, not a suffix such as 表 in 発表. In a reason
-    // like 「リンクを貼ると長いので」, を belongs to the intervening verb.
+    // Allow modifiers and compounds such as 添付した表 and CSVファイル.
+    // In reasons like 「リンクを貼ると長いので」, を belongs to another verb.
     static OTHER_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?:[はをも]\z|について|に関して|の件|のこと|のほう|の方)|",
-            r"(?:\A|[のとや・])(?:この|その|あの|各)?",
-            r"(?i:添付|(?:添付)?(?:ファイル|資料|csv|pdf|画像|写真|動画)|(?:発表|参考|配布)資料|",
-            r"図|(?:図|比較|集計|一覧|予定|対応|料金|時刻)?表|グラフ|リスト|一覧|見出し|段落|",
-            r"箇条書き|コード|リンク|データ|テキスト)",
-            r"(?:の扱い)?(?:[はも]|(?:なん)?です(?:が|けれども?)?\z)",
+            r"(?P<object>(?i:添付|ファイル|資料|csv|pdf|画像|写真|動画|図|表|グラフ|リスト|",
+            r"一覧|見出し|段落|箇条書き|コード|リンク|データ|テキスト|シート|ドキュメント|",
+            r"スライド|スクリーンショット|見積書|議事録))",
+            r"[」』”]?(?:の扱い)?(?:[はも]|(?:なん)?です(?:が|けれども?)?\z)",
         ))
         .expect("explicit non-post object")
     });
@@ -1656,7 +1655,8 @@ fn refers_to_post(lead: &str) -> bool {
             r"(?:ます|です|ません|ました|でした|ごめん(?:なさい)?|恐れながら)(?:が|けれども?)?\z|",
             r"(?:を考え|を踏まえ|を優先し|を重視し|に配慮し|に合わせ|を見直し)て\z|",
             r"(?:のために?|都合で|理由で|ので|重視で|ないけど|悪いけど|ごめんね)\z|",
-            r"\A(?:あの?ー?|え[えっー]?と?|うーん|ちなみに|失礼|いえ|いや|ただ|やはり|やっぱり|訂正して)\z",
+            r"\A(?:あの?ー?|え[えっー]?と?|うーん|ちなみに|失礼|いえ|いや|ただ|やはり|やっぱり|訂正して|",
+            r"悪いんだけど|ごめんだけど)\z",
         ))
         .expect("valid correction preface")
     });
@@ -1668,6 +1668,10 @@ fn refers_to_post(lead: &str) -> bool {
         .rsplit(['、', ',', '，'])
         .flat_map(|s| s.split_whitespace().rev())
     {
+        let part = part
+            .strip_suffix("今日は")
+            .or_else(|| part.strip_suffix("今日も"))
+            .unwrap_or(part);
         let topic = COUNT.replace(part, "");
         let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
             .iter()
@@ -1679,7 +1683,17 @@ fn refers_to_post(lead: &str) -> bool {
         if SUBJECT.is_match(topic) {
             return true;
         }
-        if OTHER_OBJECT.is_match(topic) || !PREFACE.is_match(topic) {
+        let other = OTHER_OBJECT.captures_iter(topic).any(|matched| {
+            // An unrelated word may share a suffix with an attachment.
+            let Some(object) = matched.name("object") else {
+                return true;
+            };
+            let noun = &topic[..object.end()];
+            !["意図", "発表", "公表", "代表", "プロファイル", "ドリンク"]
+                .iter()
+                .any(|word| noun.ends_with(word))
+        });
+        if other || !PREFACE.is_match(topic) {
             return false;
         }
     }
@@ -1812,6 +1826,13 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                             | "てほしい"
                             | "てほしいです"
                             | "ていただけますか"
+                            | "ていただけると助かります"
+                            | "てもらえますか"
+                            | "てもらえると助かります"
+                            | "てお願いします"
+                            | "てくれますか"
+                            | "て送ってください"
+                            | "ましょう"
                     ) || (!is_question && following == "る")
                 } else {
                     CANCEL_SPLIT.is_match(following)
