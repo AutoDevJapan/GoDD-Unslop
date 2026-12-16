@@ -362,6 +362,67 @@ fn a_correction_can_introduce_or_follow_the_subject_of_the_post() {
 }
 
 #[test]
+fn split_corrections_allow_polite_endings_but_not_reports_or_other_subjects() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut mismatches = Vec::new();
+    for tail in [
+        "分けなくていいです。",
+        "分けなくて大丈夫です。",
+        "分割しなくてかまいません。",
+        "分けないでくださいね。",
+        "分けないでおいてください。",
+        "分けないままにしてください。",
+        "分けるのではなく、一つにまとめてください。",
+        "分けないでもらえると助かります。",
+        "分けない方向でお願いします。",
+        "分けずに一つにまとめてください。",
+        "分けないでいただけると助かります。",
+        "分けないでもらえますでしょうか？",
+        "分けないほうがいいです。",
+    ] {
+        for adverb in ["", "やはり"] {
+            let situation = format!("親投稿とスレッド返信に分けてください。{adverb}{tail}");
+            request["context"]["situation"] = json!(situation);
+            if finish(&request, split).is_ok() {
+                mismatches.push(situation);
+            }
+        }
+    }
+    for (tail, allow_split) in [
+        ("えっと、分けないでください。", false),
+        ("失礼しました、分けないでください。", false),
+        ("いえ、分けなくてけっこうです。", false),
+        ("すみません、やっぱり分けないことにしました。", false),
+        ("やっぱり分割はやめてください。", false),
+        ("えっと、CSVは、分けなくて大丈夫です。", true),
+        ("添付を、分割しない方向でお願いします。", true),
+        ("分けない場合の文面も見たいです。", true),
+        ("分けないでくださいと同僚が言いました。", true),
+        ("分けないでくださいと以前は説明しました。", true),
+        ("分けないでくださいと説明しました。", true),
+        ("分けなくていいという意見を紹介します。", true),
+        ("分けない方向で検討した資料を添付します。", true),
+        ("分けずに貼った例をご確認ください。", true),
+        ("分けずに一投稿にまとめてください。", false),
+        ("分けないようにしてください。", false),
+        ("分割する必要はありません。", false),
+        ("分けないほうがよいという意見もあります。", true),
+        ("分けないで済む場合もあります。", true),
+        ("分けない案も検討してください。", true),
+        ("分けずに投稿した例もあります。", true),
+    ] {
+        let situation = format!("親投稿とスレッド返信に分けてください。{tail}");
+        request["context"]["situation"] = json!(situation);
+        if finish(&request, split).is_ok() != allow_split {
+            mismatches.push(situation);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(
@@ -376,6 +437,10 @@ fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
         ("| 通知 | 経理チーム |", true),
         ("| 通知 | 総務 |", false),
         ("| 通知 | 総務。 |", false),
+        ("| 通知 | 総務. |", false),
+        ("| 通知 | 総務　。 |", false),
+        ("| 通知 | 経理　。 |", true),
+        ("| 通知 | 経理. |", true),
         ("| メール | 経理 |\n| 通知 | 総務。 |", false),
     ] {
         let output = format!("## 提案\n\n{header}\n{row}");

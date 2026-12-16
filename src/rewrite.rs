@@ -1348,7 +1348,9 @@ fn collect_located_tables<'a>(
 }
 
 fn cell_without_final_period(cell: &str) -> &str {
-    cell.trim_end_matches('。')
+    cell.trim_end()
+        .trim_end_matches(['。', '．', '.'])
+        .trim_end()
 }
 
 fn table_without_final_periods(table: Table<'_>) -> (Vec<&str>, Vec<Vec<&str>>) {
@@ -1624,6 +1626,32 @@ enum ChatPostLayout {
     Thread,
 }
 
+fn refers_to_post(lead: &str) -> bool {
+    // A pause can introduce a correction, or separate an unrelated subject
+    // from the verb ("CSVは、分けない"). Inspect every part before the verb.
+    static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\A(?:この|今回の)?(?:投稿|メッセージ|相談文?|本文)[はをも]?(?:やはり|やっぱり)?\z",
+        )
+        .expect("valid layout subject")
+    });
+    let mut parts = lead.split(['、', ',', '，']).map(str::trim).peekable();
+    while let Some(part) = parts.next() {
+        let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
+            .iter()
+            .find_map(|word| part.strip_prefix(word))
+            .unwrap_or(part)
+            .trim_start();
+        if topic.is_empty() || SUBJECT.is_match(topic) {
+            continue;
+        }
+        if parts.peek().is_none() || topic.ends_with(['は', 'を', 'も', 'が', 'に']) {
+            return false;
+        }
+    }
+    true
+}
+
 fn chat_post_layout(context: &Value) -> ChatPostLayout {
     static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -1649,25 +1677,26 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         ))
         .expect("valid negative split")
     });
-    static LAYOUT_SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\A[、,\s]*(?:(?:いえ|いや|あ|すみません|ごめんなさい)[、,\s]+)?",
-            r"(?:(?:ただ|やはり|やっぱり|訂正して)[、,\s]*)?",
-            r"(?:(?:この|今回の)?(?:投稿|メッセージ|相談文?|本文)[はを][、,\s]*",
-            r"(?:(?:やはり|やっぱり)[、,\s]*)?)?\z",
+    // A negative predicate has to govern the request itself. For example,
+    // 「分けずに一つにまとめてください」 cancels a split, 「分けずに貼った例をご確認ください」 does not.
+    static CANCEL_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
+        let polite = r"(?:ください|下さい|ほしい(?:です)?|(?:いただけ|もらえ)(?:ます(?:でしょう)?か|ると助かります))";
+        let one_post = r"(?:(?:一|1|１)(?:つ|投稿|メッセージ)|ひとつ)に";
+        let combine = format!(
+            r"(?:(?:{one_post})?(?:まとめ|し)て{polite}|(?:{one_post})?まとめます|お願いします)"
+        );
+        let preference = r"(?:(?:いい|よい|大丈夫|けっこう|結構)(?:です)?|(?:かまい|構い)ません)";
+        Regex::new(&format!(
+            r"(?x)\A(?:
+                し?ない(?:で(?:(?:おいて)?{polite}|{combine})?|(?:まま|よう)に(?:して{polite}|お願いします)
+                    |方向でお願いします|ことにし(?:ます|ました)|(?:ほう|方)が{preference})?
+                | し?なく(?:て(?:も)?{preference})?
+                | (?:ず|せず)に?(?:{combine})?
+                | し?ません | (?:する|る)(?:必要(?:が|は)(?:ない(?:です)?|ありません)|のではなく(?:{combine})?)
+                | し?て(?:はいけない|ほしくない)(?:です)? | やめて{polite}
+            )[ねよ]?\z"
         ))
-        .expect("valid layout subject")
-    });
-    // With the subject omitted, only a complete instruction can cancel a request.
-    // In 「分けない場合」 the negative form modifies a noun.
-    static SINGLE_INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\A(?:(?:し)?ない(?:で(?:ください|下さい|ほしい(?:です)?|いただけますか|もらえますか)?|ように(?:してください|お願いします)?|ことにします)?|",
-            r"(?:し)?ません|(?:ず|せず)(?:に)?(?:お願いします|まとめてください)?|",
-            r"(?:する|る)必要(?:が|は)(?:ない(?:です)?|ありません)|",
-            r"(?:し)?て(?:はいけない|ほしくない)(?:です)?)\z",
-        ))
-        .expect("valid single-post instruction")
+        .expect("valid split cancellation")
     });
 
     let mut layout = ChatPostLayout::Preserve;
@@ -1705,7 +1734,11 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                 scope_start = span.end();
                 continue;
             }
-            let following = tail.split(['、', ',']).next().unwrap_or_default().trim();
+            let following = tail
+                .split(['、', ',', '，'])
+                .next()
+                .unwrap_or_default()
+                .trim();
             let implicit = item.name("implicit").is_some();
             described_layout |= !implicit;
             if !current || PAST.is_match(following) {
@@ -1713,7 +1746,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
             if implicit {
                 let lead_in = &sentence[scope_start..span.start()];
-                if LAYOUT_SUBJECT.is_match(lead_in) && SINGLE_INSTRUCTION.is_match(following) {
+                if CANCEL_SPLIT.is_match(following) && refers_to_post(lead_in) {
                     layout = ChatPostLayout::Single;
                 }
                 continue;
