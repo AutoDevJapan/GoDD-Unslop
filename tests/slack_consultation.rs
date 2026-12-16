@@ -307,6 +307,95 @@ fn a_split_instruction_refers_to_the_post_and_the_current_request() {
 }
 
 #[test]
+fn a_description_of_an_unsplit_post_does_not_cancel_a_split_request() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut mismatches = Vec::new();
+    for (tail, should_split) in [
+        ("ただ、分けないほうがよいという意見もありました。", true),
+        ("ただ、分けない運用のチームもあります。", true),
+        ("分けない案も前回は検討しました。", true),
+        ("分けない場合の例も添えます。", true),
+        ("分割しない場合の例も添えます。", true),
+        ("分けないでほしいという意見もありました。", true),
+        ("やはり分けないでください。", false),
+        ("やはり、分割はしないでいただけますか？", false),
+        ("今回は分けずにお願いします。", false),
+        ("今回は分ける必要はありません。", false),
+        ("投稿は分けない。", false),
+    ] {
+        request["context"]["situation"] =
+            json!(format!("親投稿とスレッド返信に分けてください。{tail}"));
+        if finish(&request, split).is_ok() != should_split {
+            mismatches.push(tail);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn a_correction_can_introduce_or_follow_the_subject_of_the_post() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut mismatches = Vec::new();
+    for (tail, allow_split) in [
+        ("いえ、分けないでください。", false),
+        ("すみません、分けないでください。", false),
+        ("あ、分けないでください。", false),
+        ("このメッセージは、やはり分けないでください。", false),
+        ("今回の相談は分けないでください。", false),
+        ("いや、やっぱり分けないでください。", false),
+        ("ごめんなさい、今回は分割しないでください。", false),
+        ("すみません、添付は、やはり分けないでください。", true),
+        ("あ、CSVは分割しないでください。", true),
+        ("いえ、分けない案もあったという話です。", true),
+    ] {
+        request["context"]["situation"] =
+            json!(format!("親投稿とスレッド返信に分けてください。{tail}"));
+        if finish(&request, split).is_ok() != allow_split {
+            mismatches.push(tail);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
+    let header = "| 手段 | 担当 |\n| --- | --- |";
+    let original = format!(
+        "## 現状\n\n{header}\n| メール | 経理 |\n| 通知 | 総務 |\n\n## 提案\n\n{header}\n| メール | 経理 |\n| 通知 | 経理 |"
+    );
+    let request =
+        json!({"text": original, "question": "提案の通知の担当だけを表で教えてください。"});
+    let mut mismatches = Vec::new();
+    for (row, valid) in [
+        ("| 通知 | 経理 |", true),
+        ("| 通知 | 経理。 |", true),
+        ("| 通知 | 経理チーム |", true),
+        ("| 通知 | 総務 |", false),
+        ("| 通知 | 総務。 |", false),
+        ("| メール | 経理 |\n| 通知 | 総務。 |", false),
+    ] {
+        let output = format!("## 提案\n\n{header}\n{row}");
+        if finish(&request, &output).is_ok() != valid {
+            mismatches.push(row);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    let same_row =
+        json!({"text": original, "question": "提案のメールの担当だけを表で教えてください。"});
+    assert!(
+        finish(
+            &same_row,
+            &format!("## 提案\n\n{header}\n| メール | 経理。 |")
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn scoped_tables_keep_their_section_after_adding_periods() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let current = format!("{header}\n| メール | 経理 |");

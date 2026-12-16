@@ -1402,6 +1402,28 @@ fn keeps_table_paths<'a, H: Ord, R: Ord>(
 ) -> bool {
     let source_cells: Vec<_> = source.iter().map(|(table, _)| cells(table)).collect();
     let retained_cells: Vec<_> = retained.iter().map(|(table, _)| cells(table)).collect();
+    if answer {
+        // A partial answer may match no whole table. A recognizable row can
+        // occur in several sections, but one of them must be the retained one.
+        let mut paths = BTreeMap::new();
+        for ((_, path), (header, rows)) in source.iter().zip(&source_cells) {
+            for row in rows {
+                paths
+                    .entry((header, row))
+                    .or_insert_with(BTreeSet::new)
+                    .insert(path);
+            }
+        }
+        for ((_, path), (header, rows)) in retained.iter().zip(&retained_cells) {
+            if rows.iter().any(|row| {
+                paths
+                    .get(&(header, row))
+                    .is_some_and(|known| !known.contains(path))
+            }) {
+                return false;
+            }
+        }
+    }
     Correspondence::unique_pairs(
         source_cells.iter().enumerate().map(|(i, cells)| (cells, i)),
         retained_cells
@@ -1629,10 +1651,23 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
     });
     static LAYOUT_SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A[、,\s]*(?:(?:ただ|やはり|やっぱり|訂正して)[、,\s]*)?",
-            r"(?:(?:この|今回の)?(?:投稿|メッセージ|相談文|本文)[はを][、,\s]*)?\z",
+            r"\A[、,\s]*(?:(?:いえ|いや|あ|すみません|ごめんなさい)[、,\s]+)?",
+            r"(?:(?:ただ|やはり|やっぱり|訂正して)[、,\s]*)?",
+            r"(?:(?:この|今回の)?(?:投稿|メッセージ|相談文?|本文)[はを][、,\s]*",
+            r"(?:(?:やはり|やっぱり)[、,\s]*)?)?\z",
         ))
         .expect("valid layout subject")
+    });
+    // With the subject omitted, only a complete instruction can cancel a request.
+    // In 「分けない場合」 the negative form modifies a noun.
+    static SINGLE_INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:(?:し)?ない(?:で(?:ください|下さい|ほしい(?:です)?|いただけますか|もらえますか)?|ように(?:してください|お願いします)?|ことにします)?|",
+            r"(?:し)?ません|(?:ず|せず)(?:に)?(?:お願いします|まとめてください)?|",
+            r"(?:する|る)必要(?:が|は)(?:ない(?:です)?|ありません)|",
+            r"(?:し)?て(?:はいけない|ほしくない)(?:です)?)\z",
+        ))
+        .expect("valid single-post instruction")
     });
 
     let mut layout = ChatPostLayout::Preserve;
@@ -1678,7 +1713,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
             if implicit {
                 let lead_in = &sentence[scope_start..span.start()];
-                if NEGATED_SPLIT.is_match(following) && LAYOUT_SUBJECT.is_match(lead_in) {
+                if LAYOUT_SUBJECT.is_match(lead_in) && SINGLE_INSTRUCTION.is_match(following) {
                     layout = ChatPostLayout::Single;
                 }
                 continue;
