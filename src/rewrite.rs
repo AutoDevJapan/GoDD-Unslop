@@ -1349,7 +1349,7 @@ fn collect_located_tables<'a>(
 
 fn cell_without_final_period(cell: &str) -> &str {
     cell.trim_end()
-        .trim_end_matches(['。', '．', '.'])
+        .trim_end_matches(['。', '．', '.', '！', '!'])
         .trim_end()
 }
 
@@ -1627,29 +1627,34 @@ enum ChatPostLayout {
 }
 
 fn refers_to_post(lead: &str) -> bool {
-    // A pause can introduce a correction, or separate an unrelated subject
-    // from the verb ("CSVは、分けない"). Inspect every part before the verb.
+    // A pause can introduce a correction or separate the object from its
+    // verb. Do not silently discard an unrecognized topic before a comma.
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"\A(?:この|今回の)?(?:投稿|メッセージ|相談文?|本文)[はをも]?(?:やはり|やっぱり)?\z",
-        )
+        Regex::new(concat!(
+            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文)",
+            r"(?:[はをも]|については?|の件は?)?(?:やはり|やっぱり)?\z",
+        ))
         .expect("valid layout subject")
     });
-    let mut parts = lead.split(['、', ',', '，']).map(str::trim).peekable();
-    while let Some(part) = parts.next() {
-        let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
-            .iter()
-            .find_map(|word| part.strip_prefix(word))
-            .unwrap_or(part)
-            .trim_start();
-        if topic.is_empty() || SUBJECT.is_match(topic) {
-            continue;
-        }
-        if parts.peek().is_none() || topic.ends_with(['は', 'を', 'も', 'が', 'に']) {
-            return false;
-        }
-    }
-    true
+    static DISCOURSE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:あ|ええ?と|えっと|いえ|いや|すみません|ごめんなさい|失礼しました|",
+            r"念のため|読みやすさを考えて|訂正します|訂正して|ただ|やはり|やっぱり)\z",
+        ))
+        .expect("valid correction preface")
+    });
+    static COUNT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:[二2２]つ?|ふたつ)に\z").expect("valid post count"));
+    lead.split(['、', ',', '，'])
+        .flat_map(str::split_whitespace)
+        .all(|part| {
+            let topic = COUNT.replace(part, "");
+            let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
+                .iter()
+                .find_map(|word| topic.strip_prefix(word))
+                .unwrap_or(&topic);
+            topic.is_empty() || SUBJECT.is_match(topic) || DISCOURSE.is_match(topic)
+        })
 }
 
 fn chat_post_layout(context: &Value) -> ChatPostLayout {
@@ -1668,6 +1673,13 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
     static PAST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:し)?(?:ました|ませんでした|て(?:いました|いた|おりました)|た)(?:\z|が|けれど|ものの|ので|ため|こと)")
             .expect("valid past tense")
+    });
+    static ATTRIBUTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\Aと\s*(?:のこと|いう|言われ|聞き|伝えられ|書かれ|ありました|",
+            r"[\p{Han}ァ-ヿ]+(?:から|が|は)(?:聞|言|書|伝|依頼|指示|頼|話))",
+        ))
+        .expect("valid quoted layout attribution")
     });
     static NEGATED_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -1688,12 +1700,12 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         let preference = r"(?:(?:いい|よい|大丈夫|けっこう|結構)(?:です)?|(?:かまい|構い)ません)";
         Regex::new(&format!(
             r"(?x)\A(?:
-                し?ない(?:で(?:(?:おいて)?{polite}|{combine})?|(?:まま|よう)に(?:して{polite}|お願いします)
+                し?ない(?:で(?:(?:おいて)?{polite}|{combine}|{preference})?|(?:まま|よう)に(?:して{polite}|お願いします)
                     |方向でお願いします|ことにし(?:ます|ました)|(?:ほう|方)が{preference})?
                 | し?なく(?:て(?:も)?{preference})?
                 | (?:ず|せず)に?(?:{combine})?
                 | し?ません | (?:する|る)(?:必要(?:が|は)(?:ない(?:です)?|ありません)|のではなく(?:{combine})?)
-                | し?て(?:はいけない|ほしくない)(?:です)? | やめて{polite}
+                | し?て(?:はいけない|ほしくない)(?:です)? | やめて{polite} | 不要(?:です)?
             )[ねよ]?\z"
         ))
         .expect("valid split cancellation")
@@ -1734,11 +1746,11 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                 scope_start = span.end();
                 continue;
             }
-            let following = tail
-                .split(['、', ',', '，'])
-                .next()
-                .unwrap_or_default()
-                .trim();
+            let (clause, rest) = tail.split_once(['、', ',', '，']).unwrap_or((tail, ""));
+            let following = clause.trim();
+            if ATTRIBUTION.is_match(rest.trim_start()) {
+                continue;
+            }
             let implicit = item.name("implicit").is_some();
             described_layout |= !implicit;
             if !current || PAST.is_match(following) {
