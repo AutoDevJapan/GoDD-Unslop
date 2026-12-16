@@ -2579,30 +2579,36 @@ fn rewrite_prompt_applies_the_skills_version_wording() {
 }
 
 #[test]
-fn rewrite_prompt_guides_independent_kpt_fields() {
+fn rewrite_prompt_includes_the_skills_kpt_scope_and_caller_questions() {
     let source = "検索設定の更新を振り返る。\n\n## Keep\n事前に確認する。手戻りを防げた。\n\n## Problem\n共用枠が空くまで設定反映を始められなかった。\n\n## Try\n次の更新前に運用担当に順番を見直してもらいたい。";
     let request = json!({"text":source,"context":{"document_type":"KPT"}});
     let prompt = prepare(&request).unwrap();
     let (guidance, payload) = prompt.split_once("\n入力JSON:\n").unwrap();
-    let kpt = guidance
+    let skill = godd_unslop::skill::nuance_guidance();
+    let (_, kpt) = skill
         .split_once("### KPT の各欄を単独で読めるようにする\n")
-        .expect("the distributed KPT guidance is used in rewrite")
-        .1;
+        .expect("the distributed Skill includes KPT guidance");
+    assert!(guidance.contains(kpt));
     for rule in [
-        "KPT の振り返りや Keep・Problem・Try の個別欄として指定されたとき",
+        "個別欄を書くよう依頼されたとき",
+        "文書の種類（`context.document_type`）",
+        "原稿の見出しや欄の構成から KPT の振り返りと分かる",
+        "元の構成を保ち、KPT の見出しや欄を足さない",
         "概要や他の欄を読まなくても",
-        "原稿や指定された背景から",
         "他の欄や導入を作らない",
-        "KPT に言及するだけの文章は元の構成を保つ",
         "次も続けたい行動",
         "その行動で確認できた結果",
         "何が原因でどの作業に影響したか",
-        "自分が行う予定と、相手に頼む行動",
-        "誰が何を行うか、依頼する相手、実行する時点",
-        "分からないことは推測で補わない",
+        "相手への依頼を、書き手自身が行う予定に変えない",
+        "文体の参考例から人名や期限を持ち込まない",
+        "呼び出し側が改稿前に確認する",
+        "`context.missing_facts`",
+        "改稿前に `needs_context` と `questions` が返る",
+        "改稿本文に確認の質問を加えない",
     ] {
         assert!(kpt.contains(rule), "{rule}");
     }
+    assert!(guidance.contains("ここでは質問を返さないでください"));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(payload).unwrap(),
         request
@@ -2610,7 +2616,7 @@ fn rewrite_prompt_guides_independent_kpt_fields() {
 }
 
 #[test]
-fn kpt_rewrite_accepts_a_single_field_with_background_from_context() {
+fn finish_accepts_kpt_text_with_task_details_from_context() {
     let request = json!({
         "text": "次の更新前に運用担当に順番を見直してもらいたい。",
         "context": {
@@ -2619,10 +2625,10 @@ fn kpt_rewrite_accepts_a_single_field_with_background_from_context() {
         }
     });
     let revised = "次の検索設定の更新前に、設定の作成と適用の順番を運用担当に見直してもらいたい。";
-    assert_eq!(
-        finish(&request, revised).unwrap()["rewritten_text"],
-        revised
-    );
+    // Check that finish accepts this supplied text. Semantic fidelity requires reading an actual rewrite against the input.
+    let result = finish(&request, revised).unwrap();
+    assert_eq!(result["rewritten_text"], revised);
+    assert_eq!(result["semantic_equality"], "not_established");
 }
 
 #[test]
