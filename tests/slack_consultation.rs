@@ -61,6 +61,22 @@ fn rewrite_uses_the_skills_consultation_guidance() {
     }
     assert!(!guidance.contains("通知の再試行設定"));
     assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), request);
+
+    let mut scoped_request = request;
+    scoped_request["question"] = json!("各案の違いと、相手に何を確認したいかを教えてください。");
+    let scoped_prompt = prepare(&scoped_request).unwrap();
+    let (scoped_guidance, payload) = scoped_prompt.split_once("\n入力JSON:\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(payload).unwrap(),
+        scoped_request
+    );
+    for rule in [
+        "相手に答えてほしい質問はスレッド返信の最後に置いてください。",
+        "呼び出し側に不足情報を尋ねる質問は、改稿本文にも本文の外にも加えないでください。",
+    ] {
+        assert!(guidance.contains(rule), "{rule}");
+        assert!(scoped_guidance.contains(rule), "{rule}");
+    }
 }
 
 #[test]
@@ -88,6 +104,88 @@ fn split_rewrite_keeps_the_original_heading_and_its_spacing_protected() {
 }
 
 #[test]
+fn split_rewrite_keeps_root_tables_in_both_modes() {
+    let post_headers = "## 親投稿\n\n通知の再試行回数を相談したいです。\n\n## スレッド返信\n\n";
+    let mut failures = Vec::new();
+    for cell in ["再試行なし", "再試行なし<br>要対応"] {
+        let original = format!(
+            "通知の再試行回数を相談したいです。\n\n| 対象 | 現状 |\n| --- | --- |\n| 通知 | {cell} |\n\nB案で進めてもいいですか？"
+        );
+        let rewritten = format!("{post_headers}{original}");
+        for scoped in [false, true] {
+            let mut request = slack_thread_request(&original);
+            if scoped {
+                request["question"] = json!("再試行の現状と、相手に答えてほしいことは何ですか？");
+                request["context"]["situation"] =
+                    json!("Slackに載せる。親投稿とスレッド返信に分けてください。");
+            }
+            assert!(
+                finish(&request, &original).is_ok(),
+                "unsplit, scoped={scoped}, {cell}"
+            );
+            match finish(&request, &rewritten) {
+                Ok(output) => assert_eq!(output["rewritten_text"], rewritten),
+                Err(error) => failures.push(format!("split, scoped={scoped}, {cell}: {error}")),
+            }
+            if scoped || cell.contains("<br>") {
+                request["context"]["situation"] = json!("Slackの親投稿とスレッド返信に分けない。");
+                assert!(finish(&request, &rewritten).is_err());
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn split_rewrite_preserves_original_table_sections_and_break_positions() {
+    let original = concat!(
+        "通知の再試行回数を相談したいです。\n\n",
+        "## 現状\n\n| 対象 | 方法 | 備考 |\n| --- | --- | --- |\n",
+        "| 通知 | 再試行なし<br>要対応 | 確認済み |\n\n",
+        "## 提案\n\nB案で進めてもいいですか？"
+    );
+    let rewritten =
+        format!("## 親投稿\n\n通知の再試行回数を相談したいです。\n\n## スレッド返信\n\n{original}");
+    let moved_table = rewritten.replace(
+        "## 現状\n\n| 対象 | 方法 | 備考 |\n| --- | --- | --- |\n| 通知 | 再試行なし<br>要対応 | 確認済み |\n\n## 提案",
+        "## 現状\n\n現行の設定を確認しました。\n\n## 提案\n\n| 対象 | 方法 | 備考 |\n| --- | --- | --- |\n| 通知 | 再試行なし<br>要対応 | 確認済み |",
+    );
+    let moved_break = rewritten.replace("なし<br>要対応 | 確認済み", "なし要対応 | 確認<br>済み");
+    assert_ne!(moved_table, rewritten);
+    assert_ne!(moved_break, rewritten);
+    for scoped in [false, true] {
+        let mut request = slack_thread_request(original);
+        if scoped {
+            request["question"] = json!("再試行の現状と、相手に答えてほしいことは何ですか？");
+        }
+        assert!(finish(&request, &rewritten).is_ok(), "scoped={scoped}");
+        for candidate in [&moved_table, &moved_break] {
+            assert!(
+                finish(&request, candidate).is_err(),
+                "scoped={scoped}, {candidate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn split_rewrite_still_treats_original_post_headings_as_sections() {
+    let table = "| 対象 | 現状 |\n| --- | --- |\n| 通知 | 再試行なし<br>要対応 |";
+    let post = "## 親投稿\n\n通知について相談です。\n\n";
+    let reply = "## スレッド返信\n\nB案で進めてもいいですか？";
+    let original = format!("{post}{table}\n\n{reply}");
+    let moved = format!("{post}{reply}\n\n{table}");
+    for scoped in [false, true] {
+        let mut request = slack_thread_request(&original);
+        if scoped {
+            request["question"] = json!("再試行の現状を教えてください。");
+        }
+        assert!(finish(&request, &original).is_ok());
+        assert!(finish(&request, &moved).is_err());
+    }
+}
+
+#[test]
 #[ignore = "uses the existing Codex subscription login"]
 fn slack_thread_preserves_an_existing_comparison_heading_in_the_reply() {
     let result = run(&slack_thread_request(ORIGINAL_WITH_HEADING)).unwrap();
@@ -106,6 +204,47 @@ const EXAMPLE_OPTIONS: &str = concat!(
 );
 const EXAMPLE_DECISION: &str =
     "来週から使いたいので、僕はB案がよいと思います。\nB案で進めてもいいですか？";
+
+#[test]
+fn comparison_checks_require_the_email_attachment_and_dashboard_publication() {
+    let mut mismatches = Vec::new();
+    for (original, method, expected) in [
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付しません",
+            Err("A案"),
+        ),
+        ("メールにCSVを添付します", "CSVをメールに添付します", Ok(())),
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付して送ります",
+            Ok(()),
+        ),
+        ("メールにCSVを添付します", "メールを使います", Err("A案")),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードで公開しません",
+            Err("C案"),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボード上で公開します",
+            Ok(()),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードを使います",
+            Err("C案"),
+        ),
+    ] {
+        assert!(EXAMPLE_OPTIONS.contains(original));
+        let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
+        if actual != expected {
+            mismatches.push(format!("{method}: {actual:?} != {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
 
 #[test]
 fn comparison_checks_reject_inversions_and_an_unspecific_decision() {
@@ -832,6 +971,98 @@ fn comparison_checks_contrastive_conjunctions_at_placement_boundaries() {
         ),
         (
             "共有フォルダーにCSVを置きます。しかしながらPDFは共有フォルダーに置く予定です。僕は「置きません」と決めました",
+            Ok(()),
+        ),
+    ] {
+        let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
+        if actual != expected {
+            mismatches.push(format!(
+                "{method}\n  actual {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn comparison_checks_placement_decisions_with_immediacy_adverbs() {
+    let original = "共有フォルダーにCSVを置きます";
+    let mut mismatches = Vec::new();
+    for (method, expected) in [
+        (
+            "共有フォルダーにCSVを置きます。ただちに僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただちに、僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は直ちに共有フォルダーにCSVを置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。すぐに私が「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は「ただちに置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただし、ただちに僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただちに僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。CSVはローカルフォルダーに置く予定です。僕はただちに置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただちに同僚は「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\nただちに\r\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただちに僕は\r\n\r\n「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただちに僕は共有フォルダーにCSVを置きます。僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。僕は直ちにCSVを共有フォルダーに置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただちに僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\n僕は\r\nただちに「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\n直ちに、\nすぐに「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\n\nただちに「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n直ちに「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は\n資料を確認し、\n同僚は\nただちに「共有フォルダーにCSVを置きません」と決めました",
             Ok(()),
         ),
     ] {
@@ -2251,13 +2482,22 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let (_, comparison) = comparison.split_once("A案").ok_or("A案")?;
     let (a, comparison) = comparison.split_once("B案").ok_or("B案")?;
     let (b, c) = comparison.split_once("C案").ok_or("C案")?;
-    if !a.contains("メール") {
-        return Err("A案");
-    }
     // Require an affirmative predicate to end at a clause boundary.
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、]|\r?\n|$|が|一方|ものの|けれど)";
     let matches = |text: &str, pattern: &str| Regex::new(pattern).unwrap().is_match(text);
+    let gap = r"[\p{Zs}\t、]*";
+    let file = r"CSV(?:ファイル)?[をは]";
+    let email = r"メール(?:に|で|へ)は?";
+    let affirmative_suru = r"(?:します|する(?:案|方法)です|する|して|し)";
+    let send = r"送(?:ります|る|って|り)";
+    let attach = format!(r"添付(?:して{gap}{send}|{affirmative_suru})");
+    let attachment = format!(
+        r"(?:(?:{email}{gap}{file}|{file}{gap}{email}){gap}{attach}|{file}{gap}添付して{gap}メールで{gap}{send}|(?:メール添付で{gap}{file}|{file}{gap}メール添付で){gap}{send}){clause_end}"
+    );
+    if !matches(a, &attachment) {
+        return Err("A案");
+    }
     let (boundaries, writer_prefix, speaker) = writer_patterns();
     let placement_body = b.trim_start().trim_start_matches('*');
     let placement_body = placement_body
@@ -2273,7 +2513,10 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     ) {
         return Err("B案");
     }
-    if !c.contains("ダッシュボード") {
+    let publication = format!(
+        r"ダッシュボード(?:上)?(?:で|に|へ)は?{gap}(?:(?:集計)?結果を{gap})?(?:公開|掲載){affirmative_suru}{clause_end}"
+    );
+    if !matches(c, &publication) {
         return Err("C案");
     }
     for (text, pattern, meaning) in [
@@ -2487,11 +2730,18 @@ fn writer_placement_arguments<'a>(
             break;
         }
         let line = strip_contrastive_conjunction(line, |_, rest| speaker.is_match(rest));
-        if line.is_empty() || is_recommendation_intro(line) {
+        if let Some(identity) = speaker.captures(line) {
+            if identity.name("writer").is_some() {
+                return Some(arguments);
+            }
+            // A modifier on its own carries the earlier speaker through this line.
+            continue;
+        }
+        if is_recommendation_intro(line) {
             continue;
         }
         if speaker_topic.is_match(line) {
-            return speaker.is_match(line).then_some(arguments);
+            return None;
         }
         if !line.ends_with('、') {
             break;
@@ -2618,7 +2868,7 @@ impl WriterChoice {
 const SPEAKER_TOPIC: &str = r"\A[\p{L}\p{N}・ー]+[はがも]、?\z";
 const SENTENCE_ENDS: [char; 3] = ['。', '？', '?'];
 const WRITER_SUBJECT: &str = r"[私僕][はが]";
-const DECISION_MODIFIERS: &str = r"(?:(?:今回は?|改めて|最終的に)[、\s]*)*";
+const DECISION_MODIFIERS: &str = r"(?:(?:今回は?|改めて|最終的に|ただちに|直ちに|すぐに)[、\s]*)*";
 const CLAUSE_BOUNDARY: &str = r"(?:(?<predicate>ます|ました|ません|です|でした)が|としても)、";
 
 fn comparison_clauses<'a>(
@@ -2697,22 +2947,26 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
             .trim_end_matches(|ch: char| ch.is_whitespace() && ch != '\n')
             .lines()
             .any(|line| line.trim().is_empty());
-        let speaker_lead = lead_in.trim_end();
-        let speaker_lead = if crosses_blank_line {
-            speaker_lead
-        } else {
-            strip_contrastive_conjunction(speaker_lead, |_, rest| speaker.is_match(rest))
-        };
-        let prefix = speaker.captures(speaker_lead).or_else(|| {
+        // The full lead-in has to belong to the same paragraph as the quote.
+        let prefix = (!crosses_blank_line)
+            .then(|| {
+                strip_contrastive_conjunction(lead_in.trim_end(), |_, rest| speaker.is_match(rest))
+            })
+            .and_then(|lead| speaker.captures(lead));
+        let prefix = prefix.or_else(|| {
             // An explicit writer can take over from the preceding speaker on a new line.
-            let mut lines = lead_in.rsplit('\n').map(str::trim);
-            let line = lines.next()?;
-            let line = if line.is_empty() { lines.next()? } else { line };
-            speaker
-                .captures(strip_contrastive_conjunction(line, |_, rest| {
-                    speaker.is_match(rest)
-                }))
-                .filter(|identity| identity.name("writer").is_some())
+            let mut lines = lead_in.rsplit('\n').map(str::trim).peekable();
+            if lines.peek() == Some(&"") {
+                lines.next();
+            }
+            for line in lines.take_while(|line| !line.is_empty()) {
+                let line = strip_contrastive_conjunction(line, |_, rest| speaker.is_match(rest));
+                let identity = speaker.captures(line)?;
+                if identity.name("writer").is_some() {
+                    return Some(identity);
+                }
+            }
+            None
         });
         if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
             && let Some(prefix) = prefix

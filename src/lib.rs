@@ -473,9 +473,14 @@ fn quote_ranges_in_prose(
 }
 
 fn parser(text: &str) -> Parser<'_> {
+    parser_with_options(text, Options::empty())
+}
+
+fn parser_with_options(text: &str, options: Options) -> Parser<'_> {
     Parser::new_ext(
         text.strip_prefix('\u{feff}').unwrap_or(text),
-        Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        options
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS,
     )
 }
