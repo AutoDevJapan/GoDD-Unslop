@@ -692,21 +692,87 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
 
     // Inspect the first sentence of the unprotected paragraph text. Quoted
     // speech can carry its own punctuation before the attribution.
-    let sentence = match following.split_once(['。', '！', '？', '!', '?']) {
-        Some((sentence, rest)) => {
-            let rest = rest.trim_start_matches(['！', '？', '!', '?']);
-            if continues_reported_utterance(rest) || withdraws_preceding_request(rest) {
-                return None;
-            }
-            sentence
-        }
-        None => &following,
+    let (sentence, rest) = match following.split_once(SENTENCE_ENDS) {
+        Some((sentence, rest)) => (sentence, rest.trim_start_matches(['！', '？', '!', '?'])),
+        None => (following.as_str(), ""),
+    };
+    if !ends_with_request(sentence.trim_end(), FIRST_REQUEST_ENDINGS) {
+        return None;
     }
-    .trim_end();
-    let request = ["ください", "下さい", "いただけますか", "てもらえますか"]
-        .iter()
-        .any(|ending| sentence.ends_with(ending));
-    request.then_some(start..end)
+    // A report or withdrawal applies to the preceding request. Another
+    // request later in the same paragraph may still require action.
+    (!request_is_neutralized(rest) || leaves_reader_request(rest)).then_some(start..end)
+}
+
+const SENTENCE_ENDS: [char; 5] = ['。', '！', '？', '!', '?'];
+const FIRST_REQUEST_ENDINGS: &[&str] = &["ください", "下さい", "いただけますか", "てもらえますか"];
+// A later sentence can ask for the action by naming it as a topic.
+const LATER_REQUEST_ENDINGS: &[&str] = &[
+    "ください",
+    "下さい",
+    "いただけますか",
+    "てもらえますか",
+    "お願いします",
+    "お願いいたします",
+    "お願い致します",
+    "お願いできますか",
+];
+
+fn ends_with_request(sentence: &str, endings: &[&str]) -> bool {
+    endings.iter().any(|ending| sentence.ends_with(ending))
+}
+
+/// The text after a request either quotes it or withdraws it.
+fn request_is_neutralized(rest: &str) -> bool {
+    continues_reported_utterance(rest) || withdraws_preceding_request(rest)
+}
+
+/// A request that applies only if something comes up leaves no task now.
+fn asks_only_on_condition(sentence: &str) -> bool {
+    static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
+    CONDITION
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?:場合(?:に)?[はもで、，,]|あれば|あったら|(?:あり|ござい)ましたら)",
+            )
+            .expect("constant conditional request pattern")
+        })
+        .is_match(sentence)
+}
+
+/// Asking the reader to accept or disregard a change leaves no task.
+fn asks_for_acceptance(sentence: &str) -> bool {
+    static ACCEPTANCE: OnceLock<regex::Regex> = OnceLock::new();
+    ACCEPTANCE
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します))\z",
+            )
+            .expect("constant acceptance request pattern")
+        })
+        .is_match(sentence)
+}
+
+/// Read each later sentence of the paragraph, including the clause that
+/// follows a withdrawal or an attribution, and keep a request that is
+/// neither quoted nor withdrawn by the text after it.
+fn leaves_reader_request(rest: &str) -> bool {
+    let mut remaining = rest;
+    while !remaining.is_empty() {
+        let (sentence, after) = match remaining.split_once(SENTENCE_ENDS) {
+            Some((sentence, after)) => (sentence, after.trim_start_matches(['！', '？', '!', '?'])),
+            None => (remaining, ""),
+        };
+        if ends_with_request(sentence.trim_end(), LATER_REQUEST_ENDINGS)
+            && !asks_only_on_condition(sentence)
+            && !asks_for_acceptance(sentence.trim_end())
+            && !request_is_neutralized(after)
+        {
+            return true;
+        }
+        remaining = after;
+    }
+    false
 }
 
 const RECEIPT_COMMAS: [char; 3] = ['、', '，', ','];
@@ -838,7 +904,7 @@ fn withdraws_preceding_request(rest: &str) -> bool {
 }
 
 fn withdrawal_predicate(separator: &str) -> String {
-    format!(r"(?:[はを]{separator}{WITHDRAWS}|[はが]{separator}{WITHDRAWN})")
+    format!(r"(?:[はをも]{separator}{WITHDRAWS}|[はがも]{separator}{WITHDRAWN})")
 }
 
 fn receipt_sender(separator: &str) -> String {
@@ -1131,13 +1197,49 @@ fn asserted_receipt_result(
 ) -> bool {
     let ending = &sentence[predicate.end()..];
     match receipt_clause_boundary(ending, predicate.as_str()) {
-        Some(ReceiptBoundary::End) => matches!(initial, ReceiptCheck::Confirmed),
+        // The next sentence can qualify the same receipt just as a following
+        // clause does. Only a clause about that message changes the result.
+        Some(ReceiptBoundary::End) => matches!(
+            receipt_check_in_continuation(next_sentence_about_receipt(ending), topic, initial),
+            ReceiptCheck::Confirmed
+        ),
         Some(ReceiptBoundary::Continues(tail)) => matches!(
             receipt_check_in_continuation(tail, topic, initial),
             ReceiptCheck::Confirmed
         ),
         None => false,
     }
+}
+
+/// The sentence after a receipt report, without its opening connective.
+fn next_sentence_about_receipt(ending: &str) -> &str {
+    let next = ending
+        .trim_start()
+        .trim_start_matches(['。', '！', '!'])
+        .trim_start();
+    for connective in [
+        "ただし",
+        "しかしながら",
+        "しかし",
+        "ですが",
+        "だが",
+        "とはいえ",
+        "とは言え",
+        "なお",
+        "ただ",
+        "でも",
+    ] {
+        if let Some(clause) = next.strip_prefix(connective) {
+            let paused = trim_receipt_pause(clause);
+            // ただちに and なおさら share the start of a connective.
+            if paused.len() < clause.len()
+                || !clause.starts_with(|ch: char| ('\u{3041}'..='\u{309f}').contains(&ch))
+            {
+                return paused;
+            }
+        }
+    }
+    next
 }
 
 fn receipt_check_in_continuation(

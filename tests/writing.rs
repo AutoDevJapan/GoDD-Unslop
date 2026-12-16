@@ -2426,3 +2426,125 @@ fn leading_action_keeps_the_qualification_of_a_reported_request() {
         assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{request}{tail}"), count);
     }
 }
+
+#[test]
+fn leading_action_checks_new_requests_after_a_report() {
+    let opening = format!("{ADDITIONAL_NOTICE}資料をご確認ください。というメールが届きました。");
+    for (tail, count) in [
+        ("見積書もご確認ください。", 1),
+        ("作業時間内に見積書をご確認いただけますか？", 1),
+        ("見積書もご確認ください。この依頼は取り消します。", 0),
+        ("見積書もご確認ください。と担当者が言いました。", 0),
+        ("追加の依頼があった場合はお知らせください。", 0),
+        ("ご承知おきください。", 0),
+        ("内容は未確認です。", 0),
+        ("見積書は確認済みです。", 0),
+    ] {
+        assert_leading_action_count(&format!("{opening}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_keeps_a_request_left_after_the_withdrawal() {
+    let request = "見積書をご確認ください。";
+    for subject in ["依頼", "この依頼"] {
+        for (tail, count) in [
+            (
+                "は取り消します。代わりに作業時間内に資料を確認してください。",
+                1,
+            ),
+            ("は取り消しますが、資料はご確認ください。", 1),
+            ("は取り消しますので、資料をご確認ください。", 1),
+            ("は取り消します。ただし資料の確認はお願いします。", 1),
+            (
+                "は取り消されたことが分かりました。資料の確認はお願いします。",
+                1,
+            ),
+            ("は取り消します！代わりに資料を確認していただけますか？", 1),
+            ("は取り消します。", 0),
+            ("は取り消しました。", 0),
+            ("は取り消されたことが分かりました。", 0),
+        ] {
+            assert_leading_action_count(
+                &format!("{ADDITIONAL_NOTICE}{request}{subject}{tail}"),
+                count,
+            );
+        }
+    }
+}
+
+#[test]
+fn leading_action_reads_whether_the_later_sentence_leaves_a_task() {
+    let request = "見積書をご確認ください。";
+    for (tail, count) in [
+        ("依頼は取り消しますが、問題があればお知らせください。", 0),
+        (
+            "依頼は取り消します。追加の依頼があった場合はお知らせください。",
+            0,
+        ),
+        (
+            "依頼は取り消します。代わりに資料を確認してください。この依頼は取り消します。",
+            0,
+        ),
+        (
+            "依頼は取り消します。代わりに資料を確認してください。と担当者が言いました。",
+            0,
+        ),
+        (
+            "依頼は取り消します。代わりに資料を確認してください。この依頼も取り消します。",
+            0,
+        ),
+        (
+            "依頼は取り消します。ご不明点がございましたらお知らせください。",
+            0,
+        ),
+        ("依頼は取り消します。資料の確認をお願いしました。", 0),
+        ("依頼は取り消します。資料の確認は済みました。", 0),
+        ("依頼は取り消します。資料は確認しなくて大丈夫です。", 0),
+        ("依頼は取り消しました。ご放念ください。", 0),
+        ("依頼は取り消しますので、ご安心ください。", 0),
+        ("依頼は取り消します。ご了承のほどお願いいたします。", 0),
+        ("依頼は取り消していません。資料も確認してください。", 1),
+        ("別件の依頼は取り消します。資料も確認してください。", 1),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{request}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_reads_a_receipt_qualification_in_the_next_sentence() {
+    let report = "資料をご確認ください。というメール";
+    for (tail, count) in [
+        ("が届きましたが、元のメールかは未確認です。", 1),
+        ("が届きました。ただし元のメールかは未確認です。", 1),
+        ("が届きました。しかし、元のメールかは未確認です。", 1),
+        ("が届きました。元のメールかは未確認です。", 1),
+        (
+            "が届きました。ただし元のメールかは未確認です。代わりに見積書をご確認ください。",
+            1,
+        ),
+        ("が届きました。", 0),
+        ("が届きました。元のメールだと確認できました。", 0),
+        ("が届きました。なお、元のメールだと確認できました。", 0),
+        ("が届きました。ただし返信は不要です。", 0),
+        ("が届きました。ただし別のメールかは未確認です。", 0),
+        ("が届きました。ただちに共有します。", 0),
+        ("は届きませんでしたが、元のメールは届いていました。", 0),
+        ("は届きませんでした。ただし元のメールは届いていました。", 0),
+        ("は届きませんでした。", 1),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{report}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_leaves_an_opening_request_and_a_completed_report_alone() {
+    for text in [
+        "見積書をご確認ください。依頼は取り消します。代わりに資料を確認してください。".to_owned(),
+        "資料をご確認ください。というメールが届きました。ただし元のメールかは未確認です。".into(),
+        format!("{ADDITIONAL_NOTICE}見積書の確認は済みました。依頼は取り消します。"),
+        format!("{ADDITIONAL_NOTICE}担当者が確認を終えました。資料の確認はお願いします。"),
+    ] {
+        assert_leading_action_count(&text, 0);
+    }
+}
