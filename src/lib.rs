@@ -715,6 +715,7 @@ const LATER_REQUEST_ENDINGS: &[&str] = &[
     "お願いします",
     "お願いいたします",
     "お願い致します",
+    "お願い申し上げます",
     "お願いできますか",
     "いただけますでしょうか",
     "てほしいです",
@@ -745,7 +746,8 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     let optional_contact = CONTACT.get_or_init(|| {
         regex::Regex::new(concat!(
             r"(?:不明な?点[はがも]|必要に応じて|お気軽に)[、，,\s]*[^。！？、，,]*",
-            r"(?:お?問(?:い)?合(?:わ)?せ|ご?連絡|ご?相談|お知らせ)(?:ください|下さい|を?お願いします)\z",
+            r"(?:お?問(?:い)?合(?:わ)?せ|ご?連絡|ご?相談|お知らせ)",
+            r"(?:ください|下さい|を?お願い(?:します|いたします|致します|申し上げます))\z",
         ))
         .expect("optional contact pattern")
     });
@@ -760,7 +762,8 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
             r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い)?",
-            r"(?:(?:いただき|くださり)|(?:の|た|いただいた|くださった)(?:うえ|上)(?:で)?)\z",
+            r"(?:(?:いただき|くださり)|(?:の|た|いただいた|くださった)(?:うえ|上)(?:で)?)",
+            r"(?:ご?[\p{Han}ァ-ヿ]+(?:な点)?(?:が|は|などが)?)?\z",
         ))
         .expect("reader action before a condition")
     });
@@ -771,16 +774,21 @@ fn asks_only_on_condition(sentence: &str) -> bool {
             r"(?:お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))(?:[がは]|の[^を、，,]*\z)|",
             r"(?:システム|ツール|プログラム)(?:側)?(?:が|で|にて)自動|",
             r"(?:到着|完了|終了|納品済み)の(?:うえ|上)|",
-            r"(?:いつも|平素より|日頃から|日頃より).*?ご(?:利用|愛顧|支援|協力)いただき\z",
+            r"(?:いつも|平素より|日頃から|日頃より|先日|このたび|この度).*?ご(?:利用|愛顧|支援|協力)いただき\z|",
+            r"(?:\A|先日|このたび|この度)ご注文いただき\z",
         ))
         .expect("separate actor or event before a condition")
     });
     // In 「当社で作成した資料を確認」 the first actor authored the material.
     // Only an actor in the main clause governs the check.
     let relative_object = RELATIVE_OBJECT.get_or_init(|| {
-        regex::Regex::new(
-            r"(?:した|された|いただいた|済んだ|する|したい|送る)[\p{Han}ァ-ヿA-Za-z0-9の]+を",
-        )
+        // Read the verb ending rather than enumerating verbs for preparing
+        // an item. The head noun may have its own adjective before it.
+        regex::Regex::new(concat!(
+            r"(?:\p{Han}[うくぐすつぬぶむるた]|[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
+            r"したい|[すてでいえけげせべめれ]る)",
+            r"(?:[\p{Han}]+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の]+を",
+        ))
         .expect("modified object before a request")
     });
     let lead = &sentence[..found.start()];
@@ -801,8 +809,10 @@ fn is_sign_off(sentence: &str) -> bool {
     static CLOSING: OnceLock<regex::Regex> = OnceLock::new();
     static COURTESY: OnceLock<regex::Regex> = OnceLock::new();
     let closing = CLOSING.get_or_init(|| {
-        regex::Regex::new(r"(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します)\z")
-            .expect("closing salutation")
+        regex::Regex::new(
+            r"(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します|申し上げます)\z",
+        )
+        .expect("closing salutation")
     });
     let Some(found) = closing.find(sentence) else {
         return false;
@@ -811,8 +821,11 @@ fn is_sign_off(sentence: &str) -> bool {
     // a sign-off separately. A polite introduction can include a modifier.
     let courtesy = COURTESY.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:手数|恐縮|ご面倒|恐れ入り|おかけし|おかけいたし|申し訳あり|すみ|すい|失礼し|",
-            r"お忙しい(?:とは|かと)存じ|(?:寒|暑|涼し|暖か|遅)くなり)",
+            r"(?:(?:手数|恐縮|ご面倒)(?:で(?:は)?ござい)?|恐れ入り|すみ|すい|",
+            r"お(?:か|掛)け(?:し(?:ており)?|いたし|する(?:かと|とは)(?:思い|存じ))|",
+            r"申し訳(?:あり|ござい|ないの?|なく存じ)|失礼(?:し|いたし)|勝手を申し|",
+            r"(?:お忙しい(?:時期)?|ご多(?:忙|用)中?)(?:とは|かと)(?:存じ|思い)|",
+            r"(?:寒|暑|涼し|暖か|遅)くなり)",
             r"(?:ます|です|ません|ました|でした)(?:が|けれども?|けど)\z|",
             r"\A(?:以上|(?:それ)?では|改めて|引き続き|取り急ぎ|今後とも|何卒|どうぞ|",
             r"(?:お手数ながら|悪いけど)|",
@@ -821,10 +834,16 @@ fn is_sign_off(sentence: &str) -> bool {
         ))
         .expect("courtesy before a salutation")
     });
+    // An apology about specific work can still name the requested task.
+    static TASK: OnceLock<regex::Regex> = OnceLock::new();
+    let named_task = TASK.get_or_init(|| {
+        regex::Regex::new(r"のご?(?:確認|修正|作成|提出|送付|入力|手配|対応|チェック|レビュー)で(?:お手数|ご面倒)")
+            .expect("task before a courtesy")
+    });
     sentence[..found.start()]
         .split(RECEIPT_COMMAS)
         .flat_map(str::split_whitespace)
-        .all(|phrase| courtesy.is_match(phrase))
+        .all(|phrase| courtesy.is_match(phrase) && !named_task.is_match(phrase))
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -833,7 +852,7 @@ fn asks_for_acceptance(sentence: &str) -> bool {
     ACCEPTANCE
         .get_or_init(|| {
             regex::Regex::new(
-                r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します))\z",
+                r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します|申し上げます))\z",
             )
             .expect("constant acceptance request pattern")
         })
