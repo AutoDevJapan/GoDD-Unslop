@@ -736,14 +736,15 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
     static CONTACT: OnceLock<regex::Regex> = OnceLock::new();
     static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
+    static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
     let condition = CONDITION.get_or_init(|| {
         regex::Regex::new(r"場合(?:に)?[は、，,]|あれば|あったら|(?:あり|ござい)ましたら")
             .expect("constant conditional request pattern")
     });
     let optional_contact = CONTACT.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:不明な?点[はがも]|必要に応じて|お気軽に)[^。！？]*",
-            r"(?:お?問い合わ?せ|ご?連絡|ご?相談|お知らせ)(?:ください|下さい|を?お願いします)\z",
+            r"(?:不明な?点[はがも]|必要に応じて|お気軽に)[、，,\s]*[^。！？、，,]*",
+            r"(?:お?問(?:い)?合(?:わ)?せ|ご?連絡|ご?相談|お知らせ)(?:ください|下さい|を?お願いします)\z",
         ))
         .expect("optional contact pattern")
     });
@@ -757,18 +758,29 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     // A third party's check or mere arrival does not impose a step on the reader.
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:\A|[、，,\sを]|代わりに)(?:ご[\p{Han}]+の|",
-            r"[\p{Han}]+して(?:いただい|くださっ)た)(?:うえ|上)(?:で)?",
+            r"[ごお]?[\p{Han}ァ-ヿ]+し?て?",
+            r"(?:(?:いただき|くださり)|(?:の|た|いただいた|くださった)(?:うえ|上)(?:で)?)\z",
         ))
         .expect("reader action before a condition")
     });
-    !step.is_match(&sentence[..found.start()])
+    let other_actor = OTHER_ACTOR.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚|お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))(?:[がはも]|の[^を、，,]*\z)|",
+            r"(?:到着|完了|終了|納品済み)の(?:うえ|上)",
+        ))
+        .expect("separate actor or event before a condition")
+    });
+    let lead = &sentence[..found.start()];
+    !lead
+        .split(RECEIPT_COMMAS)
+        .map(str::trim)
+        .any(|clause| step.is_match(clause) && !other_actor.is_match(clause))
 }
 
 /// A sign-off is not a new request unless it names a task or object.
 fn is_sign_off(sentence: &str) -> bool {
     static CLOSING: OnceLock<regex::Regex> = OnceLock::new();
-    static OBJECT: OnceLock<regex::Regex> = OnceLock::new();
+    static COURTESY: OnceLock<regex::Regex> = OnceLock::new();
     let closing = CLOSING.get_or_init(|| {
         regex::Regex::new(r"(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します)\z")
             .expect("closing salutation")
@@ -776,14 +788,22 @@ fn is_sign_off(sentence: &str) -> bool {
     let Some(found) = closing.find(sentence) else {
         return false;
     };
-    let object = OBJECT.get_or_init(|| {
+    // A named task can be an arbitrary noun, including a loanword. Only
+    // disregard a prefix made entirely of salutations and polite fillers.
+    let courtesy = COURTESY.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:を|のほど|の程|確認|対応|返信|作成|提出|連絡|検討|送付|承認|手続き)",
-            r"[\s、，,]*(?:(?:何卒|どうぞ|引き続き)[\s、，,]*)?\z",
+            r"\A(?:以上|(?:それ)?では|改めて|引き続き|今後とも|何卒|どうぞ|",
+            r"(?:今後|本日|本年|来年|今年|今回|明日|今日|これから|引き続き)も|",
+            r"皆(?:さま|様|さん)|各位|[\p{Han}ァ-ヿ]+(?:さん|様|氏)|",
+            r"(?:お手数|ご面倒|恐縮)(?:です|ではございます)が|",
+            r"(?:ご迷惑|お手数|ご負担)をおかけ(?:します|いたします)が|恐れ入りますが)+\z",
         ))
-        .expect("task or object before a salutation")
+        .expect("courtesy before a salutation")
     });
-    !object.is_match(&sentence[..found.start()])
+    sentence[..found.start()]
+        .split(RECEIPT_COMMAS)
+        .flat_map(str::split_whitespace)
+        .all(|phrase| courtesy.is_match(phrase))
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -1274,7 +1294,11 @@ fn next_sentence_about_receipt(ending: &str) -> &str {
                 sentence
                     .trim_end()
                     .strip_suffix(verb)
-                    .is_some_and(|subject| subject.ends_with('に') || subject.ends_with("にも"))
+                    .is_some_and(|subject| {
+                        subject.ends_with('に')
+                            || subject.ends_with("にも")
+                            || subject.ends_with("から")
+                    })
             })
         {
             break;
