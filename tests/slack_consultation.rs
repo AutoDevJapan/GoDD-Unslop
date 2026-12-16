@@ -447,6 +447,70 @@ fn split_corrections_allow_polite_endings_but_not_reports_or_other_subjects() {
 }
 
 #[test]
+fn a_layout_change_distinguishes_prefaces_topics_and_reported_requests() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut mismatches = Vec::new();
+    let original = "親投稿とスレッド返信に分けてください。";
+    for (tail, expected) in [
+        ("申し訳ありません、分けないでください。", false),
+        ("度々すみません、分けないでください。", false),
+        ("見やすさを考えて、分けないでください。", false),
+        ("あの、分けないでください。", false),
+        ("すいません、分けないでください。", false),
+        ("ごめん、やっぱり分けないで。", false),
+        ("恐れ入りますが、分けないでください。", false),
+        ("すみませんが、分けないでください。", false),
+        ("お手数ですが、分けないでください。", false),
+        ("念のためですが、分けないでください。", false),
+        ("今回も、分けないでください。", false),
+        ("スレッドには分けないでください。", false),
+        ("何度も申し訳ございませんが、分割しないでください。", false),
+        ("掲載先の都合で、分けないでください。", false),
+        ("分けないでほしい、と同僚に言われました。", true),
+        ("分けないで、と頼まれました。", true),
+        (
+            "分けないで、と山田さんから言われましたが、今回は分けてください。",
+            true,
+        ),
+        ("分けないで、と上司から頼まれました。", true),
+        ("分けないで、との依頼がありました。", true),
+        ("分けないで、と同僚に伝えました。", false),
+        ("資料のほうは、分けないでください。", true),
+        ("見やすさを考えて、表は分けないでください。", true),
+        (
+            "申し訳ありませんが、添付ファイルの件、分けないでください。",
+            true,
+        ),
+        ("画像に関して、分けないでください。", true),
+        ("念のため、見出しの段落、分けないでください。", true),
+        ("お手数ですが、CSVについて、分けないでください。", true),
+        ("スレッドの添付は分けないでください。", true),
+        ("添付は今回も分けないでください。", true),
+        ("CSVについては、今回も分けないでください。", true),
+        ("今度も、投稿は分けないでください。", false),
+        ("すみません、今回は分けないでください。", false),
+        ("すみませんが、添付は今回も分けないでください。", true),
+        ("分けないで、と私は伝えました。", false),
+        ("分けないで、と私が言われました。", true),
+        ("分けないで、と同僚に頼まれました。", true),
+        ("分けないで、と同僚に頼みました。", false),
+        ("分けないで、と山田さんが言っていました。", true),
+        (
+            "分けないで、と山田さんが言いましたが、やっぱり分けないでください。",
+            false,
+        ),
+    ] {
+        request["context"]["situation"] = json!(format!("{original}{tail}"));
+        if finish(&request, split).is_ok() != expected {
+            mismatches.push(tail);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(

@@ -1631,15 +1631,19 @@ fn refers_to_post(lead: &str) -> bool {
     // verb. Do not silently discard an unrecognized topic before a comma.
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文)",
-            r"(?:[はをも]|については?|の件は?)?(?:やはり|やっぱり)?\z",
+            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド)",
+            r"(?:に?[はをも]|に|については?|の件は?)?(?:やはり|やっぱり)?\z",
         ))
         .expect("valid layout subject")
     });
-    static DISCOURSE: LazyLock<Regex> = LazyLock::new(|| {
+    // Classify the end of a preface, so a modifier before an apology or
+    // reason need not be known in advance. A noun or its topic marker stays.
+    static PREFACE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A(?:あ|ええ?と|えっと|いえ|いや|すみません|ごめんなさい|失礼しました|",
-            r"念のため|読みやすさを考えて|訂正します|訂正して|ただ|やはり|やっぱり)\z",
+            r"(?:ます|です|ません|ました|でした|ごめん(?:なさい)?|恐れながら)(?:が|けれども?)?\z|",
+            r"(?:を考え|を踏まえ|を優先し|を重視し|に配慮し|に合わせ|を見直し)て\z|",
+            r"(?:のため|都合で|理由で|ので|念のために)\z|",
+            r"\A(?:あの?|え[えっー]?と?|いえ|いや|ただ|やはり|やっぱり|訂正して)\z",
         ))
         .expect("valid correction preface")
     });
@@ -1653,14 +1657,14 @@ fn refers_to_post(lead: &str) -> bool {
                 .iter()
                 .find_map(|word| topic.strip_prefix(word))
                 .unwrap_or(&topic);
-            topic.is_empty() || SUBJECT.is_match(topic) || DISCOURSE.is_match(topic)
+            topic.is_empty() || SUBJECT.is_match(topic) || PREFACE.is_match(topic)
         })
 }
 
 fn chat_post_layout(context: &Value) -> ChatPostLayout {
     static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?P<past>(?:前回|以前|これまで)(?:は|の|も))|(?P<current>(?:今回|今度)(?:は|の))|",
+            r"(?P<past>(?:前回|以前|これまで)(?:は|の|も))|(?P<current>(?:今回|今度)(?:は|の|も))|",
             r"(?P<contrast>(?:ました|でした|た)(?:が|けれど(?:も)?|ものの)[、,]?)|",
             r"(?P<single>(?:[1１一]つ?|ひとつ)の?(?:投稿|メッセージ)(?:に|で)|",
             r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に)|",
@@ -1676,10 +1680,16 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
     });
     static ATTRIBUTION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\Aと\s*(?:のこと|いう|言われ|聞き|伝えられ|書かれ|ありました|",
-            r"[\p{Han}ァ-ヿ]+(?:から|が|は)(?:聞|言|書|伝|依頼|指示|頼|話))",
+            r"\Aと\s*(?:の(?:こと|依頼|指示|お願い|話)|いう|ありました|",
+            r"(?:[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|に)\s*)?",
+            r"(?:言われ|頼まれ|伝えられ|書かれ|求められ|依頼され|指示され|聞き)|",
+            r"[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|が|は)(?:聞|言|書|伝|依頼|指示|頼|話))",
         ))
         .expect("valid quoted layout attribution")
+    });
+    static WRITER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\Aと\s*(?:私|僕|俺|わたし|ぼく|自分)[はが]\s*(?:伝え|言い|言った|頼み|指示し|書き|書いた)")
+            .expect("valid first-person attribution")
     });
     static NEGATED_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -1742,13 +1752,20 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                 continue;
             }
             if item.name("current").is_some() || item.name("contrast").is_some() {
+                // A time marker alone does not replace a preceding object
+                // ("添付は今回も"). A contrast or a past clause starts a new scope.
+                if !current
+                    || item.name("contrast").is_some()
+                    || refers_to_post(&sentence[scope_start..span.start()])
+                {
+                    scope_start = span.end();
+                }
                 current = true;
-                scope_start = span.end();
                 continue;
             }
             let (clause, rest) = tail.split_once(['、', ',', '，']).unwrap_or((tail, ""));
             let following = clause.trim();
-            if ATTRIBUTION.is_match(rest.trim_start()) {
+            if ATTRIBUTION.is_match(rest.trim_start()) && !WRITER.is_match(rest.trim_start()) {
                 continue;
             }
             let implicit = item.name("implicit").is_some();
