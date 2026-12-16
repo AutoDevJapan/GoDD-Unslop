@@ -575,6 +575,106 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             "共有フォルダーにCSVを置きません。同僚は\r\nまずは資料を確認し、\r\nまずは、僕は共有フォルダーにCSVを置きます",
             Ok(()),
         ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ、僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。CSVはローカルフォルダーに置く予定です。ただ、僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ、僕は共有フォルダーにPDFを置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。CSVは共有フォルダーに置く予定です。ただ、僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。\r\n\r\nただ、僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、僕は共有フォルダーにCSVを置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認しました。\r\nただ、僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、同僚は「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nただ、僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nただ、僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。\nただ、\n「共有フォルダーにCSVを置きません」\nと同僚が決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。CSVはローカルフォルダーに置く予定です。ただ僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ、僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ僕は共有フォルダーにPDFを置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ローカルフォルダーにCSVを置く予定です。ただ僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。改めて共有フォルダーにCSVを置きます。ただ、僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚はPDFを共有フォルダーに置く予定です。ただ僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、僕は\r\n「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただ、僕は\r\n\r\n「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。同僚は\r\n資料を確認し、\r\nただ、僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。月報を共有フォルダーへ置く方針です。ただ僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は共有フォルダーに置く予定です。ただ僕は置きません",
+            Err("B案"),
+        ),
     ] {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
@@ -655,6 +755,104 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
         }
     }
     assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn comparison_checks_contrastive_conjunctions_at_placement_boundaries() {
+    let original = "共有フォルダーにCSVを置きます";
+    let mut mismatches = Vec::new();
+    for (method, expected) in [
+        (
+            "共有フォルダーにCSVを置きます。ただ僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただ僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。しかし僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただし僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただし僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただし僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかしながら僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかしながら僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。しかしながら僕は「置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただし置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。CSVはローカルフォルダーに置く予定です。しかしながら、僕は置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\n資料を確認し、\r\nただし、僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\r\nしかしながら\r\n置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。PDFは共有フォルダーに置く予定です。ただし僕は共有フォルダーにCSVを置きます。僕は「置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかしながらPDFは共有フォルダーに置く予定です。僕は「置きません」と決めました",
+            Ok(()),
+        ),
+    ] {
+        let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
+        if actual != expected {
+            mismatches.push(format!(
+                "{method}\n  actual {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn contrastive_conjunction_does_not_split_words() {
+    let words = ["ただちに", "ただし書き"];
+    let (_, _, speaker) = writer_patterns();
+    assert_eq!(
+        words.map(|text| strip_contrastive_conjunction(text, |_, rest| speaker.is_match(rest))),
+        words
+    );
 }
 
 #[test]
@@ -2066,7 +2264,13 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         .strip_prefix(['は', '：', ':'])
         .unwrap_or(placement_body);
     let placement_text = speaker_decision_text(placement_body, &boundaries, &speaker);
-    if !keeps_shared_csv_placement(&placement_text, clause_end, &boundaries, &speaker) {
+    if !keeps_shared_csv_placement(
+        &placement_text,
+        clause_end,
+        &boundaries,
+        &writer_prefix,
+        &speaker,
+    ) {
         return Err("B案");
     }
     if !c.contains("ダッシュボード") {
@@ -2173,29 +2377,46 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     Ok(())
 }
 
-// Track the latest writer's decision. An omitted object only inherits within one paragraph.
+// Retain the B-plan decision and the referent of a later omission separately.
 fn keeps_shared_csv_placement(
     option: &str,
     clause_end: &str,
     boundaries: &Regex,
+    writer_prefix: &str,
     speaker: &Regex,
 ) -> bool {
-    let folder = r"共有フォルダー?(?:に|へ)は?";
-    let csv = r"CSV[をは]";
+    // The fixture uses explicit file names and destinations marked by case particles.
+    let noun_char = r"[^はがもをにへ、。！？!?「」『』\s]";
+    let noun = format!(r"{noun_char}+");
+    // A topic marked by は can also name a person, so require a file label in that form.
+    let file_label = format!(r"(?:[A-Z][A-Z0-9]*|{noun_char}*ファイル)");
     let separator = r"[\p{Zs}\t]*、?[\p{Zs}\t]*";
-    let placement = format!(r"(?:{folder}{separator}{csv}|{csv}{separator}{folder}){separator}");
+    let destination = format!(r"(?<folder>{noun})(?:に|へ)は?");
+    let object = format!(r"(?<file>{noun}を|{file_label}は)");
+    let folder_first =
+        Regex::new(&format!(r"\A{destination}{separator}{object}{separator}\z")).unwrap();
+    let file_first =
+        Regex::new(&format!(r"\A{object}{separator}{destination}{separator}\z")).unwrap();
+    let explicit_target = |arguments: &str| {
+        let target = folder_first
+            .captures(arguments)
+            .or_else(|| file_first.captures(arguments))?;
+        let file = target["file"].trim_end_matches(['を', 'は']);
+        Some(file == "CSV" && matches!(&target["folder"], "共有フォルダ" | "共有フォルダー"))
+    };
     let affirmative = r"置(?:きます|く(?:ようにします|方針です|予定です)?|いて|き)";
     let negative = r"置(?:き(?:ません|たくありません)|く予定はありません|か(?:ない(?:ようにします|予定です)?|ず(?:に)?))";
     let statement = Regex::new(&format!(
-        r"(?:(?<placement>{placement})(?:{affirmative}|(?<negative>{negative}))|{negative}){clause_end}"
+        r"(?:(?<negative>{negative})|{affirmative}){clause_end}"
     ))
     .unwrap();
 
     let mut places_csv = false;
     let paragraph_break = Regex::new(r"\r?\n[\p{Zs}\t]*\r?\n").unwrap();
     let speaker_topic = Regex::new(SPEAKER_TOPIC).unwrap();
+    let writer_at_start = Regex::new(&format!(r"\A{writer_prefix}")).unwrap();
     for paragraph in paragraph_break.split(option) {
-        let mut current_placement = false;
+        let mut refers_to_shared_csv = false;
         for sentence in paragraph.split(SENTENCE_ENDS) {
             for (clause, concessive) in comparison_clauses(sentence, boundaries) {
                 if concessive {
@@ -2203,13 +2424,22 @@ fn keeps_shared_csv_placement(
                 }
                 for found in statement.captures_iter(clause) {
                     let lead_in = &clause[..found.get(0).unwrap().start()];
-                    if !is_writer_placement(lead_in, speaker, &speaker_topic) {
+                    let Some(arguments) = writer_placement_arguments(
+                        lead_in,
+                        &writer_at_start,
+                        speaker,
+                        &speaker_topic,
+                        explicit_target,
+                    ) else {
                         continue;
-                    }
-                    if found.name("placement").is_some() {
-                        current_placement = true;
-                        places_csv = found.name("negative").is_none();
-                    } else if current_placement {
+                    };
+                    let negative = found.name("negative").is_some();
+                    if let Some(is_shared_csv) = explicit_target(arguments) {
+                        refers_to_shared_csv = is_shared_csv;
+                        if refers_to_shared_csv {
+                            places_csv = !negative;
+                        }
+                    } else if arguments.is_empty() && refers_to_shared_csv && negative {
                         places_csv = false;
                     }
                 }
@@ -2219,25 +2449,35 @@ fn keeps_shared_csv_placement(
     places_csv
 }
 
-fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> bool {
+fn writer_placement_arguments<'a>(
+    prefix: &'a str,
+    writer_at_start: &Regex,
+    speaker: &Regex,
+    speaker_topic: &Regex,
+    explicit_target: impl Fn(&str) -> Option<bool>,
+) -> Option<&'a str> {
     let (earlier_lines, current_line) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
-    let current_line = strip_contrastive_conjunction(current_line.trim());
-    let current_line = match current_line.split_once('、') {
-        Some((intro, rest)) if is_recommendation_intro(intro.trim()) => rest.trim_start(),
-        _ if is_recommendation_intro(current_line) => "",
-        _ => current_line,
-    };
-    let current_line = current_line
-        .strip_prefix("やはり")
-        .unwrap_or(current_line)
-        .trim_start_matches(['、', ' '])
-        .trim_end_matches('、')
-        .trim_end();
-    let Some(identity) = speaker.captures(current_line) else {
-        return false;
-    };
+    let current_line = strip_contrastive_conjunction(current_line.trim(), |line, rest| {
+        let rest = placement_clause_body(rest);
+        if rest.is_empty()
+            || writer_at_start
+                .find(rest)
+                .is_some_and(|lead| !lead.is_empty())
+        {
+            return true;
+        }
+        // A complete noun phrase can already be the target, as in ただし書きを….
+        match explicit_target(rest) {
+            Some(true) => true,
+            Some(false) => explicit_target(line).is_none(),
+            None => false,
+        }
+    });
+    let current_line = placement_clause_body(current_line);
+    let identity = writer_at_start.captures(current_line)?;
+    let arguments = &current_line[identity.get(0)?.end()..];
     if identity.name("writer").is_some() {
-        return true;
+        return Some(arguments);
     }
 
     // A topic or comma can extend the same speaker across successive soft line breaks.
@@ -2246,27 +2486,48 @@ fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> 
         if line.is_empty() {
             break;
         }
-        let line = strip_contrastive_conjunction(line);
+        let line = strip_contrastive_conjunction(line, |_, rest| speaker.is_match(rest));
         if line.is_empty() || is_recommendation_intro(line) {
             continue;
         }
         if speaker_topic.is_match(line) {
-            return speaker.is_match(line);
+            return speaker.is_match(line).then_some(arguments);
         }
         if !line.ends_with('、') {
             break;
         }
     }
-    true
+    Some(arguments)
 }
 
-fn strip_contrastive_conjunction(text: &str) -> &str {
-    ["しかし", "ただ"]
+fn placement_clause_body(text: &str) -> &str {
+    let body = match text.split_once('、') {
+        Some((intro, rest)) if is_recommendation_intro(intro.trim()) => rest.trim_start(),
+        _ if is_recommendation_intro(text) => "",
+        _ => text,
+    };
+    body.strip_prefix("やはり")
+        .unwrap_or(body)
+        .trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace())
+}
+
+fn strip_contrastive_conjunction(
+    text: &str,
+    starts_clause: impl FnOnce(&str, &str) -> bool,
+) -> &str {
+    // Try complete connective forms first, even when the following word is joined.
+    let Some(rest) = ["しかしながら", "ただし", "しかし", "ただ"]
         .into_iter()
         .find_map(|conjunction| text.strip_prefix(conjunction))
-        .map_or(text, |rest| {
-            rest.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace())
-        })
+    else {
+        return text;
+    };
+    let after_separator = rest.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace());
+    if rest.is_empty() || after_separator.len() < rest.len() || starts_clause(text, rest) {
+        after_separator
+    } else {
+        text
+    }
 }
 
 // These phrases introduce the recommendation without naming a speaker.
@@ -2440,10 +2701,21 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
         let speaker_lead = if crosses_blank_line {
             speaker_lead
         } else {
-            strip_contrastive_conjunction(speaker_lead)
+            strip_contrastive_conjunction(speaker_lead, |_, rest| speaker.is_match(rest))
         };
+        let prefix = speaker.captures(speaker_lead).or_else(|| {
+            // An explicit writer can take over from the preceding speaker on a new line.
+            let mut lines = lead_in.rsplit('\n').map(str::trim);
+            let line = lines.next()?;
+            let line = if line.is_empty() { lines.next()? } else { line };
+            speaker
+                .captures(strip_contrastive_conjunction(line, |_, rest| {
+                    speaker.is_match(rest)
+                }))
+                .filter(|identity| identity.name("writer").is_some())
+        });
         if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
-            && let Some(prefix) = speaker.captures(speaker_lead)
+            && let Some(prefix) = prefix
             && let Some(attribution) = quote_attribution.captures(&text[copied_until..])
             && (prefix.name("writer").is_some()
                 || attribution.name("writer").is_some()
