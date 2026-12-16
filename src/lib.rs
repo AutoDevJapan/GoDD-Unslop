@@ -736,9 +736,6 @@ fn request_is_neutralized(rest: &str) -> bool {
 fn asks_only_on_condition(sentence: &str) -> bool {
     static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
     static CONTACT: OnceLock<regex::Regex> = OnceLock::new();
-    static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
-    static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
-    static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let condition = CONDITION.get_or_init(|| {
         regex::Regex::new(r"場合(?:に)?[は、，,]|あれば|あったら|(?:あり|ござい)ましたら")
             .expect("constant conditional request pattern")
@@ -747,7 +744,8 @@ fn asks_only_on_condition(sentence: &str) -> bool {
         regex::Regex::new(concat!(
             r"(?:不明な?点[はがも]|必要に応じて|お気軽に)[、，,\s]*[^。！？、，,]*",
             r"(?:お?問(?:い)?合(?:わ)?せ|ご?連絡|ご?相談|お知らせ)",
-            r"(?:ください|下さい|を?お願い(?:します|いたします|致します|申し上げます))\z",
+            r"(?:ください|下さい|(?:を|くださいますよう|いただきますよう)?",
+            r"お願い(?:します|いたします|致します|申し上げます))\z",
         ))
         .expect("optional contact pattern")
     });
@@ -757,8 +755,14 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     else {
         return false;
     };
-    // The reader may have to check a document even if contact is optional.
-    // A third party's check or mere arrival does not impose a step on the reader.
+    !has_reader_step(&sentence[..found.start()])
+}
+
+/// Keep required work before an optional contact or a polite closing.
+fn has_reader_step(lead: &str) -> bool {
+    static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
+    static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
+    static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
             r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い)?",
@@ -775,7 +779,7 @@ fn asks_only_on_condition(sentence: &str) -> bool {
             r"(?:システム|ツール|プログラム)(?:側)?(?:が|で|にて)自動|",
             r"(?:到着|完了|終了|納品済み)の(?:うえ|上)|",
             r"(?:いつも|平素より|日頃から|日頃より|先日|このたび|この度).*?ご(?:利用|愛顧|支援|協力)いただき\z|",
-            r"(?:\A|先日|このたび|この度)ご注文いただき\z",
+            r"(?:\A|(?:先日|このたび|この度)(?:は|も)?)ご注文いただき\z",
         ))
         .expect("separate actor or event before a condition")
     });
@@ -785,21 +789,34 @@ fn asks_only_on_condition(sentence: &str) -> bool {
         // Read the verb ending rather than enumerating verbs for preparing
         // an item. The head noun may have its own adjective before it.
         regex::Regex::new(concat!(
-            r"(?:\p{Han}[うくぐすつぬぶむるた]|[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
+            // Exclude counts (二つ) and adverbs (早く) before the object.
+            r"(?:\p{Han}[うぐすぬぶむるた]|[書描置引届聞続動働開解抜付築]く|[待持立]つ|",
+            r"[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
             r"したい|[すてでいえけげせべめれ]る)",
-            r"(?:[\p{Han}]+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の]+を",
+            r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の]+を",
         ))
         .expect("modified object before a request")
     });
-    let lead = &sentence[..found.start()];
-    !lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
+    lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
         if !step.is_match(clause) {
             return false;
         }
-        let action = relative_object
-            .find_iter(clause)
-            .last()
-            .map_or(clause, |object| &clause[object.end()..]);
+        let Some(object) = relative_object.find_iter(clause).last() else {
+            return !other_actor.is_match(clause);
+        };
+        let action = &clause[object.end()..];
+        // A place of receipt can govern the check itself. In
+        // 「先方で届いた書類を確認」 keep 先方 as the actor unless the
+        // request explicitly addresses the reader (e.g. ご確認).
+        let prefix = &clause[..object.start()];
+        if !action.starts_with(['ご', 'お'])
+            && ["届い", "受け取っ", "受けとっ", "受取っ", "残る"]
+                .iter()
+                .any(|verb| clause[..object.end()].contains(verb))
+            && (prefix.contains('で') || prefix.contains("にて"))
+        {
+            return !other_actor.is_match(clause);
+        }
         !other_actor.is_match(action)
     })
 }
@@ -822,7 +839,7 @@ fn is_sign_off(sentence: &str) -> bool {
     let courtesy = COURTESY.get_or_init(|| {
         regex::Regex::new(concat!(
             r"(?:(?:手数|恐縮|ご面倒)(?:で(?:は)?ござい)?|恐れ入り|すみ|すい|",
-            r"お(?:か|掛)け(?:し(?:ており)?|いたし|する(?:かと|とは)(?:思い|存じ))|",
+            r"お(?:か|掛)け(?:し(?:ており|てしまい)?|いたし|する(?:かと|とは)(?:思い|存じ))|",
             r"申し訳(?:あり|ござい|ないの?|なく存じ)|失礼(?:し|いたし)|勝手を申し|",
             r"(?:お忙しい(?:時期)?|ご多(?:忙|用)中?)(?:とは|かと)(?:存じ|思い)|",
             r"(?:寒|暑|涼し|暖か|遅)くなり)",
@@ -837,7 +854,7 @@ fn is_sign_off(sentence: &str) -> bool {
     // An apology about specific work can still name the requested task.
     static TASK: OnceLock<regex::Regex> = OnceLock::new();
     let named_task = TASK.get_or_init(|| {
-        regex::Regex::new(r"のご?(?:確認|修正|作成|提出|送付|入力|手配|対応|チェック|レビュー)で(?:お手数|ご面倒)")
+        regex::Regex::new(r"(?:のご?(?:確認|修正|作成|提出|送付|入力|手配|対応|チェック|レビュー)|作業)で(?:お手数|ご面倒)")
             .expect("task before a courtesy")
     });
     sentence[..found.start()]
@@ -849,14 +866,20 @@ fn is_sign_off(sentence: &str) -> bool {
 /// Asking the reader to accept or disregard a change leaves no task.
 fn asks_for_acceptance(sentence: &str) -> bool {
     static ACCEPTANCE: OnceLock<regex::Regex> = OnceLock::new();
-    ACCEPTANCE
+    let acceptance = ACCEPTANCE
         .get_or_init(|| {
-            regex::Regex::new(
-                r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します|申し上げます))\z",
-            )
+            regex::Regex::new(concat!(
+                r"(?:放念|安心|了承|承知おき|容赦|理解|許し|自愛|愛顧|引き立て|鞭撻|配慮|",
+                r"(?:今後とも|引き続き|変わらぬ|日頃の)ご支援)",
+                r"(?:の(?:ほど|程)?|を)?[、，,\s]*(?:ください|下さい|",
+                r"(?:(?:ください|いただき|賜り)ますよう[、，,\s]*)?",
+                r"(?:(?:何卒|どうぞ)[、，,\s]*)?(?:よろしく|宜しく)?",
+                r"お願い(?:します|いたします|致します|申し上げます))\z",
+            ))
             .expect("constant acceptance request pattern")
         })
-        .is_match(sentence)
+        .find(sentence);
+    acceptance.is_some_and(|found| !has_reader_step(&sentence[..found.start()]))
 }
 
 /// Read each later sentence of the paragraph, including the clause that
