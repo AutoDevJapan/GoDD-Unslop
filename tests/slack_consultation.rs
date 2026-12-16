@@ -209,6 +209,8 @@ fn split_rewrite_keeps_root_tables_in_both_modes() {
                 "親投稿とスレッド返信に分けていただけますか？",
                 "今回は、親投稿とスレッド返信に分けて書いてください！",
                 "前回は1投稿にまとめましたが、今回は親投稿とスレッド返信に分けてください。",
+                "以前は一つの投稿にしていましたが、親投稿とスレッド返信に分けていただけますか？",
+                "これまでは一投稿で共有していましたけれど、親投稿とスレッド返信に分けてください。",
                 "親投稿とスレッド返信には分けないでください。訂正します。今回は親投稿とスレッド返信に分けてください。",
             ] {
                 request["context"]["situation"] = json!(situation);
@@ -222,8 +224,10 @@ fn split_rewrite_keeps_root_tables_in_both_modes() {
             for situation in [
                 "Slackの親投稿とスレッド返信に分けないでください。",
                 "前回はSlackの親投稿とスレッド返信に分けて、今回は1投稿にまとめてください。",
+                "前回はSlackの親投稿とスレッド返信に分ける。今回は分けないでください。",
                 "以前は親投稿とスレッド返信に分けていました。",
                 "親投稿とスレッド返信に分けてください。訂正します。今回は一つの投稿にまとめます。",
+                "親投稿とスレッド返信に分けてください。訂正します。今回は分けないでください。",
                 "親投稿とスレッド返信に分けてください。訂正します。親投稿とスレッド返信には分けないでください。",
                 "前回の指定は「親投稿とスレッド返信に分ける」でした。",
                 "Slackの相談です。親投稿とスレッド返信に分ける？",
@@ -246,11 +250,63 @@ fn split_rewrite_keeps_root_tables_in_both_modes() {
 fn current_single_post_correction_rejects_thread_wrappers_without_tables() {
     let text = "通知の再試行について相談です。B案で進めてもいいですか？";
     let mut request = slack_thread_request(text);
-    request["context"]["situation"] =
-        json!("前回は親投稿とスレッド返信に分けましたが、今回は一投稿にまとめてください。");
     let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
-    assert!(finish(&request, text).is_ok());
-    assert!(finish(&request, split).is_err());
+    for scoped in [false, true] {
+        if scoped {
+            request["question"] = json!("通知について、相手に答えてほしいことを教えてください。");
+        }
+        for situation in [
+            "前回は親投稿とスレッド返信に分けましたが、今回は一投稿にまとめてください。",
+            "前回はSlackの親投稿とスレッド返信に分ける。今回は分けないでください。",
+            "親投稿とスレッド返信に分けてください。訂正します。今回は分けないでください。",
+            "Slackに載せます。投稿は一つにまとめてください。",
+            "Slackの相談です。親投稿とスレッド返信に分ける？",
+            "前回の指定は「親投稿とスレッド返信に分ける」でした。",
+        ] {
+            request["context"]["situation"] = json!(situation);
+            assert!(finish(&request, text).is_ok(), "{scoped}, {situation}");
+            assert!(finish(&request, split).is_err(), "{scoped}, {situation}");
+        }
+    }
+}
+
+#[test]
+fn scoped_answer_can_keep_a_subset_that_matches_an_omitted_sections_table() {
+    for (header, first, second, question) in [
+        (
+            "| 手段 | 担当 |\n| --- | --- |",
+            "| メール | 経理 |",
+            "| 通知 | 総務 |",
+            "提案のうち、メールの担当だけを表で教えてください。",
+        ),
+        (
+            "| 経路 | 手順 | 備考 |\n| --- | --- | --- |",
+            "| 一括 | 承認を取る | 申請<br>審査 |",
+            "| 個別 | 担当に聞く | 当日 |",
+            "提案の一括経路だけを表で示してください。",
+        ),
+    ] {
+        let original =
+            format!("## 現状\n\n{header}\n{first}\n\n## 提案\n\n{header}\n{first}\n{second}");
+        let request = json!({"text": original, "question":question});
+        let kept = format!("## 提案\n\n{header}\n{first}");
+        let moved = format!("## 現状\n\n{header}\n{second}");
+        let result = finish(&request, &kept).unwrap_or_else(|error| panic!("{question}: {error}"));
+        assert_eq!(result["rewritten_text"], kept);
+        assert!(finish(&request, &moved).is_err(), "{question}");
+    }
+}
+
+#[test]
+fn scoped_answer_still_detects_a_table_from_another_section_with_the_same_row_key() {
+    let request = json!({
+        "text": "## 現状\n\n| 手段 | 担当 |\n| --- | --- |\n| メール | 経理 |\n\n## 提案\n\n| 手段 | 担当 |\n| --- | --- |\n| メール | 総務 |\n| 通知 | 経理 |",
+        "question": "提案のうち、メールの担当だけを表で教えてください。"
+    });
+    let kept = "## 提案\n\n| 手段 | 担当 |\n| --- | --- |\n| メール | 総務 |";
+    let taken_from_other_section = kept.replace("総務", "経理");
+    assert!(finish(&request, kept).is_ok());
+    assert!(finish(&request, &taken_from_other_section).is_err());
 }
 
 #[test]
@@ -275,6 +331,36 @@ fn plain_tables_keep_their_sections_even_when_other_tables_have_breaks() {
                 assert!(finish(&request, text).is_err(), "scoped={scoped}, {text}");
             }
         }
+    }
+}
+
+#[test]
+fn ordinary_rewrite_keeps_table_sections_when_cells_are_paraphrased() {
+    for (left, revised_left, right, revised_right) in [
+        (
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 経理 |",
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 経理。 |",
+            "| 対象 | 設定 |\n| --- | --- |\n| 通知 | 無効 |",
+            "| 対象 | 設定 |\n| --- | --- |\n| 通知 | 無効。 |",
+        ),
+        (
+            "| 経路 | 担当 |\n| --- | --- |\n| 窓口 | 受付 |",
+            "| 経路 | 担当 |\n| --- | --- |\n| 窓口 | 受付チーム |",
+            "| 経路 | 担当 |\n| --- | --- |\n| 電話 | 総務 |",
+            "| 経路 | 担当 |\n| --- | --- |\n| 電話 | 総務チーム |",
+        ),
+        (
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 経理 |",
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 経理。 |",
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 総務 |",
+            "| 手段 | 担当 |\n| --- | --- |\n| メール | 総務。 |",
+        ),
+    ] {
+        let request = json!({"text":format!("## 現状\n\n{left}\n\n## 提案\n\n{right}")});
+        let kept = format!("## 現状\n\n{revised_left}\n\n## 提案\n\n{revised_right}");
+        let swapped = format!("## 現状\n\n{revised_right}\n\n## 提案\n\n{revised_left}");
+        assert!(finish(&request, &kept).is_ok(), "{kept}");
+        assert!(finish(&request, &swapped).is_err(), "{swapped}");
     }
 }
 
@@ -451,6 +537,48 @@ fn comparison_checks_require_the_email_attachment_and_dashboard_publication() {
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
         if actual != expected {
             mismatches.push(format!("{method}: {actual:?} != {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn comparison_checks_the_writers_sharing_decision_when_speakers_or_targets_change() {
+    let mut mismatches = Vec::new();
+    for (method, positive, negative, omitted) in [
+        (
+            "A案",
+            "メールにCSVを添付します",
+            "メールにCSVを添付しません",
+            "添付しません",
+        ),
+        (
+            "C案",
+            "ダッシュボードで公開します",
+            "ダッシュボードで公開しません",
+            "公開しません",
+        ),
+    ] {
+        for (statement, expected) in [
+            (format!("{negative}。同僚は{positive}"), Err(method)),
+            (format!("{positive}。同僚は{negative}"), Ok(())),
+            (format!("{positive}。ただ、やはり{omitted}"), Err(method)),
+            (format!("{positive}。上司は\n{omitted}"), Ok(())),
+            (
+                format!("{positive}。上司は{negative}。私が改めて{omitted}"),
+                Err(method),
+            ),
+            (format!("{positive}。\n\nただ、やはり{omitted}"), Ok(())),
+            (
+                format!("{negative}。先輩は{positive}。私は{positive}"),
+                Ok(()),
+            ),
+        ] {
+            let comparison = EXAMPLE_OPTIONS.replace(positive, &statement);
+            let actual = check_comparison(&comparison, EXAMPLE_DECISION);
+            if actual != expected {
+                mismatches.push(format!("{statement}: {actual:?} != {expected:?}"));
+            }
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
@@ -2799,20 +2927,38 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let attach = format!(
         r"添付(?:(?<declined>{negative_suru})|して{gap}{send_or_share}|{affirmative_suru})"
     );
-    let attachment = format!(
-        r"(?:(?:{email}{gap}{file}|{file}{gap}{email}){gap}{attach}|{file}{gap}添付して{gap}メールで{gap}{send_or_share}|(?:メール添付で{gap}{file}|{file}{gap}メール添付で){gap}{send_or_share}){clause_end}"
-    );
-    if !last_method_is_affirmative(&a_claims, &attachment) {
+    let attachment = Regex::new(&format!(
+        r"(?:(?<target>(?:{email}{gap}{file}|{file}{gap}{email}){gap})?{attach}|(?<delivery>{file}{gap}添付して{gap}メールで{gap}{send_or_share}|(?:メール添付で{gap}{file}|{file}{gap}メール添付で){gap}{send_or_share})){clause_end}"
+    ))
+    .unwrap();
+    if !keeps_writer_method(
+        &a_claims,
+        &attachment,
+        &boundaries,
+        &writer_prefix,
+        &speaker,
+        captured_method_target,
+    ) {
         return Err("A案");
     }
     if !keeps_shared_csv_placement(&b_claims, clause_end, &boundaries, &writer_prefix, &speaker) {
         return Err("B案");
     }
-    let dashboard = format!(r"ダッシュボード(?:上)?(?:で|に|へ)は?{gap}(?:(?:集計)?結果を{gap})?");
-    let publication = format!(
-        r"{dashboard}(?:(?<declined>(?:公開|掲載){negative_suru}|載せ(?:ません|ない))|(?:公開|掲載){affirmative_suru}|載せ(?:ます|る|て)){clause_end}"
+    let dashboard = format!(
+        r"(?:(?:今回の)?(?:集計)?結果[はを]{gap})?ダッシュボード(?:上)?(?:で|に|へ)は?{gap}(?:(?:集計)?結果を{gap})?"
     );
-    if !last_method_is_affirmative(&c_claims, &publication) {
+    let publication = Regex::new(&format!(
+        r"(?<target>{dashboard})?(?:(?<declined>(?:公開|掲載){negative_suru}|載せ(?:ません|ない))|(?:公開|掲載){affirmative_suru}|載せ(?:ます|る|て)){clause_end}"
+    ))
+    .unwrap();
+    if !keeps_writer_method(
+        &c_claims,
+        &publication,
+        &boundaries,
+        &writer_prefix,
+        &speaker,
+        captured_method_target,
+    ) {
         return Err("C案");
     }
     for (text, pattern, meaning) in [
@@ -2922,15 +3068,11 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     Ok(())
 }
 
-fn last_method_is_affirmative(text: &str, pattern: &str) -> bool {
-    Regex::new(pattern)
-        .unwrap()
-        .captures_iter(text)
-        .last()
-        .is_some_and(|claim| claim.name("declined").is_none())
+fn captured_method_target(arguments: &str, claim: &regex::Captures<'_>) -> Option<bool> {
+    (arguments.is_empty() && (claim.name("target").is_some() || claim.name("delivery").is_some()))
+        .then_some(true)
 }
 
-// Retain the B-plan decision and the referent of a later omission separately.
 fn keeps_shared_csv_placement(
     option: &str,
     clause_end: &str,
@@ -2960,16 +3102,34 @@ fn keeps_shared_csv_placement(
     let affirmative = r"置(?:きます|く(?:ようにします|方針です|予定です)?|いて|き)";
     let negative = r"置(?:き(?:ません|たくありません)|く予定はありません|か(?:ない(?:ようにします|予定です)?|ず(?:に)?))";
     let statement = Regex::new(&format!(
-        r"(?:(?<negative>{negative})|{affirmative}){clause_end}"
+        r"(?:(?<declined>{negative})|{affirmative}){clause_end}"
     ))
     .unwrap();
+    keeps_writer_method(
+        option,
+        &statement,
+        boundaries,
+        writer_prefix,
+        speaker,
+        |arguments, _| explicit_target(arguments),
+    )
+}
 
-    let mut places_csv = false;
+fn keeps_writer_method(
+    option: &str,
+    statement: &Regex,
+    boundaries: &Regex,
+    writer_prefix: &str,
+    speaker: &Regex,
+    classify_target: impl Fn(&str, &regex::Captures<'_>) -> Option<bool>,
+) -> bool {
+    let mut chosen = false;
     let paragraph_break = Regex::new(r"\r?\n[\p{Zs}\t]*\r?\n").unwrap();
     let speaker_topic = Regex::new(SPEAKER_TOPIC).unwrap();
     let writer_at_start = Regex::new(&format!(r"\A{writer_prefix}")).unwrap();
     for paragraph in paragraph_break.split(option) {
-        let mut refers_to_shared_csv = false;
+        // Only the writer's decision in this paragraph can supply an omitted target.
+        let mut refers_to_method = false;
         for sentence in paragraph.split(SENTENCE_ENDS) {
             for (clause, concessive) in comparison_clauses(sentence, boundaries) {
                 if concessive {
@@ -2977,6 +3137,7 @@ fn keeps_shared_csv_placement(
                 }
                 for found in statement.captures_iter(clause) {
                     let lead_in = &clause[..found.get(0).unwrap().start()];
+                    let explicit_target = |arguments: &str| classify_target(arguments, &found);
                     let Some(arguments) = writer_placement_arguments(
                         lead_in,
                         &writer_at_start,
@@ -2986,20 +3147,20 @@ fn keeps_shared_csv_placement(
                     ) else {
                         continue;
                     };
-                    let negative = found.name("negative").is_some();
-                    if let Some(is_shared_csv) = explicit_target(arguments) {
-                        refers_to_shared_csv = is_shared_csv;
-                        if refers_to_shared_csv {
-                            places_csv = !negative;
+                    let declined = found.name("declined").is_some();
+                    if let Some(is_method) = explicit_target(arguments) {
+                        refers_to_method = is_method;
+                        if refers_to_method {
+                            chosen = !declined;
                         }
-                    } else if arguments.is_empty() && refers_to_shared_csv && negative {
-                        places_csv = false;
+                    } else if arguments.is_empty() && refers_to_method && declined {
+                        chosen = false;
                     }
                 }
             }
         }
     }
-    places_csv
+    chosen
 }
 
 fn writer_placement_arguments<'a>(

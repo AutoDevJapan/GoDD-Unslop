@@ -1325,7 +1325,7 @@ fn keeps_tables_in_section(
 
 type SectionCue<'a> = (Vec<Heading<'a>>, TableCue<'a>);
 
-type LocatedTable<'a> = (TableCells<'a>, Vec<Heading<'a>>);
+type LocatedTable<'a> = (Table<'a>, Vec<Heading<'a>>);
 
 fn collect_located_tables<'a>(
     section: &'a Section<'a>,
@@ -1336,7 +1336,7 @@ fn collect_located_tables<'a>(
         section
             .tables
             .iter()
-            .map(|table| (table_cells(table), path.clone())),
+            .map(|table| (table.as_slice(), path.clone())),
     );
     for child in &section.children {
         if let Some(heading) = child.heading {
@@ -1347,19 +1347,103 @@ fn collect_located_tables<'a>(
     }
 }
 
-fn keeps_recognizable_table_paths(original: &Section<'_>, rewritten: &Section<'_>) -> bool {
+fn cell_without_final_period(cell: &str) -> &str {
+    cell.trim_end_matches('。')
+}
+
+fn located_tables_without_final_periods<'a>(
+    tables: &[LocatedTable<'a>],
+) -> impl Iterator<Item = (Vec<Vec<&'a str>>, usize)> {
+    tables.iter().enumerate().map(|(index, (table, _))| {
+        let mut rows: Vec<_> = table
+            .iter()
+            .map(|row| {
+                row.cells
+                    .iter()
+                    .map(|cell| cell_without_final_period(cell))
+                    .collect()
+            })
+            .collect();
+        rows[1..].sort_unstable();
+        (rows, index)
+    })
+}
+
+fn located_row_keys<'a>(
+    tables: &[LocatedTable<'a>],
+) -> impl Iterator<Item = (TableCue<'a>, usize)> {
+    tables.iter().enumerate().flat_map(|(index, (table, _))| {
+        let header = &table[0];
+        let columns = answer_key_columns(header);
+        let keys: BTreeSet<_> = table[1..]
+            .iter()
+            .map(|row| {
+                answer_row_key(row, &columns)
+                    .into_iter()
+                    .map(cell_without_final_period)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|key| key.iter().any(|value| !value.is_empty()))
+            .collect();
+        keys.into_iter()
+            .map(move |key| (TableCue::AnswerKey(&header.cells, key), index))
+    })
+}
+
+fn contains_table_rows(source: &TableCells<'_>, retained: &TableCells<'_>) -> bool {
+    // Both row lists are sorted. Each retained row consumes one source occurrence.
+    let mut rows = source.1.iter();
+    source.0 == retained.0
+        && retained
+            .1
+            .iter()
+            .all(|row| rows.find(|candidate| *candidate >= row) == Some(row))
+}
+
+fn keeps_recognizable_table_paths(
+    original: &Section<'_>,
+    rewritten: &Section<'_>,
+    answer: bool,
+) -> bool {
     let mut source = Vec::new();
     let mut retained = Vec::new();
     collect_located_tables(original, &mut Vec::new(), &mut source);
     collect_located_tables(rewritten, &mut Vec::new(), &mut retained);
-    // Distinct tables can trade sections without changing the count in either section.
-    Correspondence::unique_pairs(
-        source.iter().enumerate().map(|(i, (cells, _))| (cells, i)),
-        retained
+    let source_cells: Vec<_> = source.iter().map(|(table, _)| table_cells(table)).collect();
+    let retained_cells: Vec<_> = retained
+        .iter()
+        .map(|(table, _)| table_cells(table))
+        .collect();
+    let exact_paths_preserved = Correspondence::unique_pairs(
+        source_cells.iter().enumerate().map(|(i, cells)| (cells, i)),
+        retained_cells
             .iter()
             .enumerate()
-            .map(|(i, (cells, _))| (cells, i)),
+            .map(|(i, cells)| (cells, i)),
     )
+    .all(|(before, after)| {
+        let path = &retained[after].1;
+        &source[before].1 == path
+            || (answer
+                && source
+                    .iter()
+                    .zip(&source_cells)
+                    .any(|((_, original_path), cells)| {
+                        original_path == path && contains_table_rows(cells, &retained_cells[after])
+                    }))
+    });
+    if !exact_paths_preserved || answer {
+        return exact_paths_preserved;
+    }
+    // Full rows still distinguish tables that share headers and identifiers.
+    Correspondence::unique_pairs(
+        located_tables_without_final_periods(&source),
+        located_tables_without_final_periods(&retained),
+    )
+    .chain(Correspondence::unique_pairs(
+        located_row_keys(&source),
+        located_row_keys(&retained),
+    ))
     .all(|(before, after)| source[before].1 == retained[after].1)
 }
 
@@ -1524,14 +1608,17 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
     static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?P<past>(?:前回|以前|これまで)(?:は|の|も))|(?P<current>(?:今回|今度)(?:は|の))|",
-            r"(?P<single>(?:[1１一]つ?|ひとつ)(?:の)?(?:投稿|メッセージ)(?:に|で)|分割(?:は|を)?(?:しない|せず))|",
+            r"(?P<contrast>(?:ました|でした|た)(?:が|けれど(?:も)?|ものの)[、,]?)|",
+            r"(?P<single>(?:[1１一]つ?|ひとつ)の?(?:投稿|メッセージ)(?:に|で)|",
+            r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に|分割(?:は|を)?(?:しない|せず))|",
             r"(?:親投稿[」』]?\s*[と・、]\s*[「『]?スレッド返信|スレッド返信[」』]?\s*[と・、]\s*[「『]?親投稿)",
-            r"[」』]?\s*(?:の\s*[2２二]\s*つ(?:の投稿)?)?(?:(?:に|を)は?|は)\s*(?:分け|分割)",
+            r"[」』]?\s*(?:の\s*[2２二]\s*つ(?:の投稿)?)?(?:(?:に|を)は?|は)\s*(?:分け|分割)|",
+            r"(?P<implicit>分け|分割)",
         ))
         .expect("valid chat layout directive")
     });
     static PAST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A(?:し)?(?:ました|ませんでした|て(?:いました|いた|おりました)|た)(?:\z|が|ので|ため|こと)")
+        Regex::new(r"\A(?:し)?(?:ました|ませんでした|て(?:いました|いた|おりました)|た)(?:\z|が|けれど|ものの|ので|ため|こと)")
             .expect("valid past tense")
     });
     static NEGATED_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
@@ -1544,6 +1631,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
     });
 
     let mut layout = ChatPostLayout::Preserve;
+    let mut described_layout = false;
     let Some(situation) = context["situation"]
         .as_str()
         .filter(|_| context["channel"] == "chat")
@@ -1556,18 +1644,35 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         let is_question = segment.ends_with(['？', '?']);
         let sentence = segment.trim_end_matches(sentence_end);
         let mut current = true;
+        let mut scope_start = 0;
         for item in DIRECTIVE.captures_iter(sentence) {
+            let span = item.get(0).unwrap();
             if item.name("past").is_some() {
                 current = false;
                 continue;
             }
-            if item.name("current").is_some() {
+            if item.name("current").is_some() || item.name("contrast").is_some() {
                 current = true;
+                scope_start = span.end();
                 continue;
             }
-            let tail = &sentence[item.get(0).unwrap().end()..];
+            let tail = &sentence[span.end()..];
             let following = tail.split(['、', ',']).next().unwrap_or_default().trim();
+            let implicit = item.name("implicit").is_some();
+            described_layout |= !implicit;
             if !current || PAST.is_match(following) {
+                continue;
+            }
+            if implicit {
+                let lead_in = &sentence[scope_start..span.start()];
+                if NEGATED_SPLIT.is_match(following)
+                    && lead_in
+                        .rsplit(['、', ','])
+                        .next()
+                        .is_some_and(|text| text.trim().is_empty())
+                {
+                    layout = ChatPostLayout::Single;
+                }
                 continue;
             }
             if item.name("single").is_some() || NEGATED_SPLIT.is_match(following) {
@@ -1597,7 +1702,11 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
         }
     }
-    layout
+    if described_layout && matches!(layout, ChatPostLayout::Preserve) {
+        ChatPostLayout::Single
+    } else {
+        layout
+    }
 }
 
 pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
@@ -1640,8 +1749,9 @@ pub fn finish(input: &Value, rewritten: &str) -> Result<Value, Error> {
         answer,
         ..TableBreakCheck::default()
     };
+    // A question can retain just the rows that overlap a table in an omitted section.
     if check_tables
-        && (!keeps_recognizable_table_paths(&before.document, &after.document)
+        && (!keeps_recognizable_table_paths(&before.document, &after.document, answer)
             || !keeps_section_breaks(&before.document, &after.document, &mut check))
     {
         return Err(Error(protected_error));
