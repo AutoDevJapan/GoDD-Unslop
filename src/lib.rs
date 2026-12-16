@@ -802,15 +802,22 @@ fn asserted_receipt_boundary(tail: &str) -> bool {
 
 fn starts_receipt_qualification(clause: &str) -> bool {
     let clause = trim_receipt_pause(clause);
-    clause
+    let quoted = clause.strip_prefix("など").map_or(clause, str::trim_start);
+    quoted
         .strip_prefix('と')
         .map(str::trim_start)
         .is_some_and(|frame| {
-            ["いう", "の", "思", "考", "認識"]
+            ["いう", "の", "思", "考", "認識", "仮定"]
                 .iter()
                 .any(|prefix| frame.starts_with(prefix))
         })
         || asks_about_stated_receipt(clause)
+}
+
+fn has_asserted_receipt_pause(ending: &str) -> bool {
+    ending
+        .strip_prefix(RECEIPT_COMMAS)
+        .is_some_and(|tail| !starts_receipt_qualification(tail))
 }
 
 fn asks_about_stated_receipt(clause: &str) -> bool {
@@ -835,13 +842,19 @@ fn trim_receipt_pause(text: &str) -> &str {
 
 fn asserted_clause_ending(tail: &str) -> bool {
     let tail = tail.trim_start();
-    if tail.is_empty() || tail.starts_with(['。', '！', '!', 'が']) {
-        return true;
+    tail.is_empty()
+        || tail.starts_with(['。', '！', '!'])
+        || asserted_clause_continuation(tail).is_some()
+}
+
+fn asserted_clause_continuation(tail: &str) -> Option<&str> {
+    if let Some(clause) = tail.strip_prefix('が') {
+        return Some(clause);
     }
     if let Some(clause) = tail.strip_prefix("ので") {
-        return asserted_causal_continuation(clause);
+        return asserted_causal_continuation(clause).then_some(clause);
     }
-    tail.strip_prefix("から").is_some_and(|clause| {
+    tail.strip_prefix("から").filter(|clause| {
         let clause = clause.trim_start();
         !clause.starts_with("といって") && !clause.starts_with("と言って")
     })
@@ -899,7 +912,11 @@ enum ReceiptCheck {
 }
 
 const RECEIPT_CHECK_COMPLEMENT: &str = r"(?:と|こと[をはが])";
-const COMPLETED_CHECK: &str = r"確認(?:(?:でき|し)(?:ました|た)|済み(?:です)?)";
+const COMPLETED_CHECK: &str = r"(?:
+    確認(?:(?:でき|し)(?:ました|た)|済み(?:です)?)
+    | (?:分か|わか)(?:りました|った)
+    | 判明し(?:ました|た)
+)";
 const RECEIPT_REVIEW_OUTCOME: &str = r"(?:ました|た)(?:ところ|結果)";
 const RECEIPT_ACCURACY_QUESTION: &str = r"(?:
     (?:お)?間違い(?:\s*[がは])?\s*(?:ない(?:です)?|なかった|ありません)
@@ -1038,8 +1055,8 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                 |{implicit_subject})"
         );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
-        let completed =
-            format!(r"(?:{COMPLETED_CHECK}|(?:分か|わか)(?:りました|った)|判明し(?:ました|た))");
+        let verified_receipt_suffix =
+            format!(r"(?:{separator}{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?");
         let identity_copula = r"(?:だ|である)";
         let quoted_identity = format!(r"{identity_copula}とは?");
         let nominalized_identity =
@@ -1050,7 +1067,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         // Both identities use the same predicate ending. The subject and topic
         // determine which receipt a confirmed identity updates.
         let confirmed_identity = format!(
-            r"(?:(?:{quoted_identity}|{nominalized_identity}){separator}{completed}
+            r"(?:(?:{quoted_identity}|{nominalized_identity}){separator}{COMPLETED_CHECK}
                 |(?:でした|です|だった|だ))
                 (?:{separator}{identity_report})?"
         );
@@ -1092,13 +1109,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         // Read the reporter and review lead-in before deciding what the receipt clause asserts.
         let writer = r"(?:私|わたし|わたくし)[はがも]";
         let introduction = r"実は|実際は|念のため(?:に)?";
-        let manner = r"よく|詳しく|改めて";
-        let review = format!(
-            r"(?:(?:{manner}){separator})?(?:
-                (?:見|調べ|確かめ)(?:ると|て|{RECEIPT_REVIEW_OUTCOME})
-                |(?:照合|確認)(?:すると|し(?:て|{RECEIPT_REVIEW_OUTCOME}))
-            )"
-        );
+        let review = receipt_review_lead_in(separator);
         let pattern = regex::Regex::new(&format!(
             r"(?x)\A{separator}
                 (?:(?:{writer}|{introduction}|{review}){separator})*
@@ -1120,12 +1131,11 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                         (?:
                             (?:[はがも]{separator}{adjuncts}{receipt_verb}{separator})?{uncertain}
                             | [はがも]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
-                                (?:{separator}{RECEIPT_CHECK_COMPLEMENT}{separator}{completed})?
+                                {verified_receipt_suffix}
                             | {identity_denial}
                             | (?P<confirmed>
                                 {confirmed_identity}
-                                | [はがも]{separator}{adjuncts}{receipt_verb}
-                                    (?:\s*{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?
+                                | [はがも]{separator}{adjuncts}{receipt_verb}{verified_receipt_suffix}
                             )
                             | (?P<topic_only>[はがもを])
                         )
@@ -1154,8 +1164,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             .filter(|_| reported_identity.is_match(matched.as_str()))
         {
             // Discard only this report's evidence. Earlier state and later clauses still apply.
-            rest = after_retraction
-                .strip_prefix('が')
+            rest = asserted_clause_continuation(after_retraction)
                 .unwrap_or_else(|| after_receipt_separator(after_retraction));
             continue;
         }
@@ -1167,7 +1176,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let questioned = !topic_only && after_comma.is_some_and(asks_about_stated_receipt);
         let linked_receipt = !questioned && receipt_link && pattern.is_match(ending);
 
-        // が after a finite predicate starts a clause without a comma.
+        // A conjunction after a finite predicate can start a clause without a comma.
         // A continuing arrival form needs a recognizable clause after it.
         rest = if topic_only {
             // A pause after a subject still belongs to that subject's predicate.
@@ -1177,8 +1186,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         } else if linked_receipt {
             ending
         } else {
-            ending
-                .strip_prefix('が')
+            asserted_clause_continuation(ending)
                 .filter(|_| !receipt_link)
                 .unwrap_or_else(|| after_receipt_separator(ending))
         };
@@ -1188,7 +1196,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
             .any(|status| matched.as_str().ends_with(status));
         // A pause before an attached report does not make its contents a separate assertion.
         let asserted = !questioned
-            && (after_comma.is_some_and(|tail| !starts_receipt_qualification(tail))
+            && (has_asserted_receipt_pause(ending)
                 || linked_receipt
                 || !receipt_link && asserted_result_ending(ending, nominal));
 
@@ -1237,26 +1245,41 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
     status
 }
 
+fn receipt_review_lead_in(separator: &str) -> String {
+    let manner = r"よく|詳しく|改めて";
+    format!(
+        r"(?:(?:{manner}){separator})?(?:
+            (?:見|調べ|確かめ)(?:ると|て|{RECEIPT_REVIEW_OUTCOME})
+            |(?:照合|確認)(?:すると|し(?:て|{RECEIPT_REVIEW_OUTCOME}))
+        )"
+    )
+}
+
 fn retracted_identity_report_tail(ending: &str) -> Option<&str> {
     let next = ending
-        .strip_prefix('が')
-        .or_else(|| ending.strip_prefix(RECEIPT_COMMAS))?;
+        .strip_prefix(RECEIPT_COMMAS)
+        .or_else(|| asserted_clause_continuation(ending))?;
     let next = trim_receipt_pause(next);
     static RETRACTION: OnceLock<regex::Regex> = OnceLock::new();
     let predicate = RETRACTION
         .get_or_init(|| {
-            regex::Regex::new(
-                r"\A(?:その|この)\s*報告[はが][\s、，,]*(?:誤り|間違い)(?:でした|だった|です|だ)",
-            )
+            let separator = r"[\s、，,]*";
+            let review = receipt_review_lead_in(separator);
+            regex::Regex::new(&format!(
+                r"(?x)\A(?:{review}{separator})?(?:その|この)\s*報告
+                    (?:
+                        [はが]{separator}(?:
+                            (?:誤り|間違い)(?:でした|だった|です|だ)
+                            |撤回され(?:ました|た)
+                        )
+                        | [をは]{separator}撤回し(?:ました|た)
+                    )"
+            ))
             .expect("constant identity report retraction pattern")
         })
         .find(next)?;
     let ending = next[predicate.end()..].trim_start();
-    let asserted = ending.strip_prefix(RECEIPT_COMMAS).map_or_else(
-        || asserted_clause_ending(ending),
-        |tail| !starts_receipt_qualification(tail),
-    );
-    asserted.then_some(ending)
+    (has_asserted_receipt_pause(ending) || asserted_clause_ending(ending)).then_some(ending)
 }
 
 fn after_receipt_separator(text: &str) -> &str {

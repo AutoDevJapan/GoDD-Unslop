@@ -1702,6 +1702,76 @@ fn leading_action_keeps_receipt_evidence_when_an_identity_report_is_retracted() 
 }
 
 #[test]
+fn leading_action_checks_report_qualification_and_following_receipt_clauses() {
+    let opening = "追加の対応がありました。";
+    let question = "確認してもらえますか？という問い合わせが来たか調べたところ、";
+    let received = "届いていましたが、";
+    let pending = "同じ問い合わせかはまだ分かりませんでしたので、";
+    let reported_other = "別件だったという報告がありましたが、";
+    let reported_same = "同じ問い合わせだったとのことでしたが、";
+    let wrong = "その報告は誤りでした";
+
+    let check = |prefix: &str, clause: &str, expected| {
+        let text = format!("{opening}{question}{prefix}{clause}");
+        let locations: Vec<_> = analyze(&text)
+            .unwrap()
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .map(|finding| (finding.start.byte, finding.end.byte))
+            .collect();
+        assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+    };
+
+    let other = format!("{received}{reported_other}");
+    let pending_other = format!("{received}{pending}{reported_other}");
+    let pending_same = format!("{received}{pending}{reported_same}");
+    for pause in ["", "、"] {
+        for tail in ["などということはありません。", "と仮定して照合します。"]
+        {
+            check(&other, &format!("{wrong}{pause}{tail}"), 1);
+        }
+        check(
+            &pending_same,
+            &format!("改めて確認したところ{pause}{wrong}。"),
+            1,
+        );
+        for (prefix, arrival, expected) in [
+            (pending_other.as_str(), "届いていました", 0),
+            (other.as_str(), "届いていませんでした", 1),
+        ] {
+            check(
+                prefix,
+                &format!("{wrong}から{pause}元の問い合わせは{arrival}。"),
+                expected,
+            );
+        }
+    }
+    for complement in ["ことが分かりました", "と判明しました"] {
+        check(
+            &pending_other,
+            &format!("{wrong}が、元の問い合わせは届いていた{complement}。"),
+            0,
+        );
+        check(
+            &other,
+            &format!("{wrong}が、元の問い合わせは届いていない{complement}。"),
+            1,
+        );
+        check("", &format!("その問い合わせは届いていた{complement}。"), 0);
+    }
+    check(&other, "照合したところ、その報告は誤りでした。", 0);
+    check(&other, "その報告は撤回されました。", 0);
+    check(&other, "別の報告は撤回されました。", 1);
+    check(&other, "その報告を撤回したら共有します。", 1);
+    check(
+        &other,
+        &format!("{wrong}、とりあえず関係者に共有しました。"),
+        0,
+    );
+}
+
+#[test]
 fn leading_action_distinguishes_confirmed_identity_corrections_from_other_receipts() {
     let opening = "追加の対応がありました。";
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
