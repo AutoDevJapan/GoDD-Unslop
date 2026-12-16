@@ -758,14 +758,16 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     // A third party's check or mere arrival does not impose a step on the reader.
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"[ごお]?[\p{Han}ァ-ヿ]+し?て?",
+            r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い)?",
             r"(?:(?:いただき|くださり)|(?:の|た|いただいた|くださった)(?:うえ|上)(?:で)?)\z",
         ))
         .expect("reader action before a condition")
     });
     let other_actor = OTHER_ACTOR.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚|お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))(?:[がはも]|の[^を、，,]*\z)|",
+            r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚|お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))",
+            r"(?:側?(?:にて|で|[がはも])|の[^を、，,]*\z|に[^を、，,]*いただ)|",
+            r"(?:システム|ツール|プログラム)(?:側)?(?:が|で|にて)自動|",
             r"(?:到着|完了|終了|納品済み)の(?:うえ|上)",
         ))
         .expect("separate actor or event before a condition")
@@ -788,15 +790,14 @@ fn is_sign_off(sentence: &str) -> bool {
     let Some(found) = closing.find(sentence) else {
         return false;
     };
-    // A named task can be an arbitrary noun, including a loanword. Only
-    // disregard a prefix made entirely of salutations and polite fillers.
+    // Keep named tasks, including loanwords, and classify each part of
+    // a sign-off separately. A polite introduction can include a modifier.
     let courtesy = COURTESY.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"\A(?:以上|(?:それ)?では|改めて|引き続き|今後とも|何卒|どうぞ|",
-            r"(?:今後|本日|本年|来年|今年|今回|明日|今日|これから|引き続き)も|",
-            r"皆(?:さま|様|さん)|各位|[\p{Han}ァ-ヿ]+(?:さん|様|氏)|",
-            r"(?:お手数|ご面倒|恐縮)(?:です|ではございます)が|",
-            r"(?:ご迷惑|お手数|ご負担)をおかけ(?:します|いたします)が|恐れ入りますが)+\z",
+            r"(?:ます|です|ません|ました|でした)(?:が|けれども?|けど)\z|",
+            r"\A(?:以上|(?:それ)?では|改めて|引き続き|取り急ぎ|今後とも|何卒|どうぞ|",
+            r"(?:(?:[今来本翌毎]|再来)(?:日|回|週|月|年|年度|週末)|今後|明日|これから|引き続き)も|",
+            r"皆(?:さま|様|さん)|各位|[\p{Han}ァ-ヿ]+(?:さん|様|氏|一同))+\z",
         ))
         .expect("courtesy before a salutation")
     });
