@@ -1632,13 +1632,20 @@ fn refers_to_post(lead: &str) -> bool {
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド|返信)",
-            r"(?:に?[はをも]|について|に関して|の件|のこと|のほう|に\z|\z)",
+            r"(?:に?[はをも]|について|に関して|の件|のこと|のほう|(?:なん)?ですが|に\z|\z)",
         ))
         .expect("valid layout subject")
     });
-    static EXPLICIT_TOPIC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:[はをも]\z|について|に関して|の件|のこと|のほう|の方|[はも].+(?:のため|都合で|ので|ますが|ですが))")
-            .expect("explicit topic before a layout request")
+    // A reason can have a topic of its own ("今日は時間がないので").
+    // Preserve an explicit object of the split even when a reason follows.
+    static OTHER_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:[はをも]\z|について|に関して|の件|のこと|のほう|の方)|",
+            r"(?i:添付(?:ファイル|資料)?|ファイル|資料|csv|pdf|画像|写真|動画|図表?|表|グラフ|",
+            r"リスト|一覧|見出し|段落|箇条書き|コード|リンク|データ|テキスト)",
+            r"(?:の扱い)?(?:[はもを]|(?:なん)?です(?:が|けれども?)?\z)",
+        ))
+        .expect("explicit non-post object")
     });
     // Classify the end of a preface, so a modifier before an apology or
     // reason need not be known in advance. A noun or its topic marker stays.
@@ -1670,7 +1677,7 @@ fn refers_to_post(lead: &str) -> bool {
         if SUBJECT.is_match(topic) {
             return true;
         }
-        if EXPLICIT_TOPIC.is_match(topic) || !PREFACE.is_match(topic) {
+        if OTHER_OBJECT.is_match(topic) || !PREFACE.is_match(topic) {
             return false;
         }
     }
@@ -1686,7 +1693,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に)|",
             r"(?:親投稿[」』]?\s*[と・、]\s*[「『]?スレッド返信|スレッド返信[」』]?\s*[と・、]\s*[「『]?親投稿)",
             r"[」』]?\s*(?:の\s*[2２二]\s*つ(?:の投稿)?)?(?:(?:に|を)は?|は)\s*(?:分け|分割)|",
-            r"(?P<implicit>分け|分割(?:は|を)?)",
+            r"(?P<implicit>分け|分割(?:は|を)?|(?:一つ|ひとつ|[1１]つ)にまとめ)",
         ))
         .expect("valid chat layout directive")
     });
@@ -1792,7 +1799,22 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
             if implicit {
                 let lead_in = &sentence[scope_start..span.start()];
-                if CANCEL_SPLIT.is_match(following) && refers_to_post(lead_in) {
+                let requests_one_post = if span.as_str().ends_with("にまとめ") {
+                    matches!(
+                        following.trim_end_matches('ね'),
+                        "て" | "ます"
+                            | "たい"
+                            | "たいです"
+                            | "てください"
+                            | "て下さい"
+                            | "てほしい"
+                            | "てほしいです"
+                            | "ていただけますか"
+                    ) || (!is_question && following == "る")
+                } else {
+                    CANCEL_SPLIT.is_match(following)
+                };
+                if requests_one_post && refers_to_post(lead_in) {
                     layout = ChatPostLayout::Single;
                 }
                 continue;
