@@ -1351,22 +1351,16 @@ fn cell_without_final_period(cell: &str) -> &str {
     cell.trim_end_matches('。')
 }
 
-fn located_tables_without_final_periods<'a>(
-    tables: &[LocatedTable<'a>],
-) -> impl Iterator<Item = (Vec<Vec<&'a str>>, usize)> {
-    tables.iter().enumerate().map(|(index, (table, _))| {
-        let mut rows: Vec<_> = table
+fn table_without_final_periods(table: Table<'_>) -> (Vec<&str>, Vec<Vec<&str>>) {
+    fn normalized<'a>(row: &'a TableRow<'_>) -> Vec<&'a str> {
+        row.cells
             .iter()
-            .map(|row| {
-                row.cells
-                    .iter()
-                    .map(|cell| cell_without_final_period(cell))
-                    .collect()
-            })
-            .collect();
-        rows[1..].sort_unstable();
-        (rows, index)
-    })
+            .map(|cell| cell_without_final_period(cell))
+            .collect::<Vec<_>>()
+    }
+    let mut rows: Vec<_> = table[1..].iter().map(normalized).collect();
+    rows.sort_unstable();
+    (normalized(&table[0]), rows)
 }
 
 fn located_row_keys<'a>(
@@ -1390,7 +1384,7 @@ fn located_row_keys<'a>(
     })
 }
 
-fn contains_table_rows(source: &TableCells<'_>, retained: &TableCells<'_>) -> bool {
+fn contains_table_rows<H: Eq, R: Ord>(source: &(H, Vec<R>), retained: &(H, Vec<R>)) -> bool {
     // Both row lists are sorted. Each retained row consumes one source occurrence.
     let mut rows = source.1.iter();
     source.0 == retained.0
@@ -1400,21 +1394,15 @@ fn contains_table_rows(source: &TableCells<'_>, retained: &TableCells<'_>) -> bo
             .all(|row| rows.find(|candidate| *candidate >= row) == Some(row))
 }
 
-fn keeps_recognizable_table_paths(
-    original: &Section<'_>,
-    rewritten: &Section<'_>,
+fn keeps_table_paths<'a, H: Ord, R: Ord>(
+    source: &[LocatedTable<'a>],
+    retained: &[LocatedTable<'a>],
     answer: bool,
+    cells: impl Fn(Table<'a>) -> (H, Vec<R>),
 ) -> bool {
-    let mut source = Vec::new();
-    let mut retained = Vec::new();
-    collect_located_tables(original, &mut Vec::new(), &mut source);
-    collect_located_tables(rewritten, &mut Vec::new(), &mut retained);
-    let source_cells: Vec<_> = source.iter().map(|(table, _)| table_cells(table)).collect();
-    let retained_cells: Vec<_> = retained
-        .iter()
-        .map(|(table, _)| table_cells(table))
-        .collect();
-    let exact_paths_preserved = Correspondence::unique_pairs(
+    let source_cells: Vec<_> = source.iter().map(|(table, _)| cells(table)).collect();
+    let retained_cells: Vec<_> = retained.iter().map(|(table, _)| cells(table)).collect();
+    Correspondence::unique_pairs(
         source_cells.iter().enumerate().map(|(i, cells)| (cells, i)),
         retained_cells
             .iter()
@@ -1431,20 +1419,30 @@ fn keeps_recognizable_table_paths(
                     .any(|((_, original_path), cells)| {
                         original_path == path && contains_table_rows(cells, &retained_cells[after])
                     }))
-    });
-    if !exact_paths_preserved || answer {
-        return exact_paths_preserved;
+    })
+}
+
+fn keeps_recognizable_table_paths(
+    original: &Section<'_>,
+    rewritten: &Section<'_>,
+    answer: bool,
+) -> bool {
+    let mut source = Vec::new();
+    let mut retained = Vec::new();
+    collect_located_tables(original, &mut Vec::new(), &mut source);
+    collect_located_tables(rewritten, &mut Vec::new(), &mut retained);
+    if source.is_empty() || retained.is_empty() {
+        return true; // Section checks below handle added and omitted tables.
     }
-    // Full rows still distinguish tables that share headers and identifiers.
-    Correspondence::unique_pairs(
-        located_tables_without_final_periods(&source),
-        located_tables_without_final_periods(&retained),
-    )
-    .chain(Correspondence::unique_pairs(
-        located_row_keys(&source),
-        located_row_keys(&retained),
-    ))
-    .all(|(before, after)| source[before].1 == retained[after].1)
+    // Apply the same subset check before and after trimming final punctuation.
+    if !keeps_table_paths(&source, &retained, answer, table_cells)
+        || !keeps_table_paths(&source, &retained, answer, table_without_final_periods)
+    {
+        return false;
+    }
+    answer
+        || Correspondence::unique_pairs(located_row_keys(&source), located_row_keys(&retained))
+            .all(|(before, after)| source[before].1 == retained[after].1)
 }
 
 fn collect_section_cues<'a>(
@@ -1610,10 +1608,10 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             r"(?P<past>(?:前回|以前|これまで)(?:は|の|も))|(?P<current>(?:今回|今度)(?:は|の))|",
             r"(?P<contrast>(?:ました|でした|た)(?:が|けれど(?:も)?|ものの)[、,]?)|",
             r"(?P<single>(?:[1１一]つ?|ひとつ)の?(?:投稿|メッセージ)(?:に|で)|",
-            r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に|分割(?:は|を)?(?:しない|せず))|",
+            r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に)|",
             r"(?:親投稿[」』]?\s*[と・、]\s*[「『]?スレッド返信|スレッド返信[」』]?\s*[と・、]\s*[「『]?親投稿)",
             r"[」』]?\s*(?:の\s*[2２二]\s*つ(?:の投稿)?)?(?:(?:に|を)は?|は)\s*(?:分け|分割)|",
-            r"(?P<implicit>分け|分割)",
+            r"(?P<implicit>分け|分割(?:は|を)?)",
         ))
         .expect("valid chat layout directive")
     });
@@ -1628,6 +1626,13 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             r"(?:し)?て(?:はいけない|ほしくない))",
         ))
         .expect("valid negative split")
+    });
+    static LAYOUT_SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A[、,\s]*(?:(?:ただ|やはり|やっぱり|訂正して)[、,\s]*)?",
+            r"(?:(?:この|今回の)?(?:投稿|メッセージ|相談文|本文)[はを][、,\s]*)?\z",
+        ))
+        .expect("valid layout subject")
     });
 
     let mut layout = ChatPostLayout::Preserve;
@@ -1651,12 +1656,20 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                 current = false;
                 continue;
             }
+            let tail = &sentence[span.end()..];
+            if item.name("contrast").is_some()
+                && span.as_str() == "たが"
+                && sentence[..span.start()].ends_with('し')
+                && tail.starts_with(['っ', 'い', 'う', 'え', 'わ'])
+            {
+                // In したがって the が belongs to the verb, not a change of time.
+                continue;
+            }
             if item.name("current").is_some() || item.name("contrast").is_some() {
                 current = true;
                 scope_start = span.end();
                 continue;
             }
-            let tail = &sentence[span.end()..];
             let following = tail.split(['、', ',']).next().unwrap_or_default().trim();
             let implicit = item.name("implicit").is_some();
             described_layout |= !implicit;
@@ -1665,12 +1678,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
             if implicit {
                 let lead_in = &sentence[scope_start..span.start()];
-                if NEGATED_SPLIT.is_match(following)
-                    && lead_in
-                        .rsplit(['、', ','])
-                        .next()
-                        .is_some_and(|text| text.trim().is_empty())
-                {
+                if NEGATED_SPLIT.is_match(following) && LAYOUT_SUBJECT.is_match(lead_in) {
                     layout = ChatPostLayout::Single;
                 }
                 continue;

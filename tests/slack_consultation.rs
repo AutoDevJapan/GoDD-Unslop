@@ -271,6 +271,74 @@ fn current_single_post_correction_rejects_thread_wrappers_without_tables() {
 }
 
 #[test]
+fn a_split_instruction_refers_to_the_post_and_the_current_request() {
+    let text = "通知の再試行について相談です。B案で進めてもいいですか？";
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut request = slack_thread_request(text);
+    for (situation, allow_split) in [
+        (
+            "親投稿とスレッド返信に分けてください。CSVは、分けないでください。",
+            true,
+        ),
+        (
+            "親投稿とスレッド返信に分けてください。CSVは分割しないでください。",
+            true,
+        ),
+        (
+            "以前は、チームの方針にしたがって親投稿とスレッド返信に分ける運用でした。",
+            false,
+        ),
+        (
+            "以前は一投稿でしたが親投稿とスレッド返信に分けてください。",
+            true,
+        ),
+        (
+            "親投稿とスレッド返信に分けてください。今回は、分けないでください。",
+            false,
+        ),
+        (
+            "親投稿とスレッド返信に分けてください。投稿は、分割しないでください。",
+            false,
+        ),
+    ] {
+        request["context"]["situation"] = json!(situation);
+        assert_eq!(finish(&request, split).is_ok(), allow_split, "{situation}");
+    }
+}
+
+#[test]
+fn scoped_tables_keep_their_section_after_adding_periods() {
+    let header = "| 手段 | 担当 |\n| --- | --- |";
+    let current = format!("{header}\n| メール | 経理 |");
+    let proposed = format!("{header}\n| メール | 総務 |");
+    let request = json!({
+        "text": format!("## 現状\n\n{current}\n\n## 提案\n\n{proposed}"),
+        "question": "メールの担当を表で教えてください。"
+    });
+    let first = current.replace("経理", "経理。");
+    let second = proposed.replace("総務", "総務。");
+    assert!(
+        finish(
+            &request,
+            &format!("## 現状\n\n{first}\n\n## 提案\n\n{second}")
+        )
+        .is_ok()
+    );
+    assert!(
+        finish(
+            &request,
+            &format!("## 現状\n\n{second}\n\n## 提案\n\n{first}")
+        )
+        .is_err()
+    );
+    let subset = json!({
+        "text": format!("## 現状\n\n{current}\n\n## 提案\n\n{current}\n| 通知 | 総務 |"),
+        "question": "提案のメールの担当だけを表で教えてください。"
+    });
+    assert!(finish(&subset, &format!("## 提案\n\n{first}")).is_ok());
+}
+
+#[test]
 fn scoped_answer_can_keep_a_subset_that_matches_an_omitted_sections_table() {
     for (header, first, second, question) in [
         (
