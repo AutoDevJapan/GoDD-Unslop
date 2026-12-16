@@ -1022,8 +1022,8 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         .split_inclusive(['。', '！', '？', '!', '?'])
         .next()
         .unwrap_or_default();
-    static RECEIPT_CONTINUATION: OnceLock<regex::Regex> = OnceLock::new();
-    let pattern = RECEIPT_CONTINUATION.get_or_init(|| {
+    static RECEIPT_CONTINUATION: OnceLock<(regex::Regex, regex::Regex)> = OnceLock::new();
+    let (pattern, reported_identity) = RECEIPT_CONTINUATION.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let receipt_verb = receipt_check_verb_pattern();
         let reference_kind = r"同じ|この|その|元の";
@@ -1045,14 +1045,14 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         let nominalized_identity =
             format!(r"(?:である|{identity_copula}{separator}という)こと[をはが]");
         let identity_report = format!(
-            r"(?:のこと(?:でした|です)|いう{separator}報告[がは]{separator}{receipt_verb})"
+            r"と{separator}(?:のこと(?:でした|です)|いう{separator}報告[がは]{separator}{receipt_verb})"
         );
         // Both identities use the same predicate ending. The subject and topic
         // determine which receipt a confirmed identity updates.
         let confirmed_identity = format!(
             r"(?:(?:{quoted_identity}|{nominalized_identity}){separator}{completed}
                 |(?:でした|です|だった|だ))
-                (?:{separator}と{separator}{identity_report})?"
+                (?:{separator}{identity_report})?"
         );
         let different_receipt = format!(r"{other}{confirmed_identity}");
         let identity_denial = format!(
@@ -1099,7 +1099,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                 |(?:照合|確認)(?:すると|し(?:て|{RECEIPT_REVIEW_OUTCOME}))
             )"
         );
-        regex::Regex::new(&format!(
+        let pattern = regex::Regex::new(&format!(
             r"(?x)\A{separator}
                 (?:(?:{writer}|{introduction}|{review}){separator})*
                 (?:
@@ -1120,6 +1120,7 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                         (?:
                             (?:[はがも]{separator}{adjuncts}{receipt_verb}{separator})?{uncertain}
                             | [はがも]{separator}(?:まだ{separator})?(?:届いて|来て)い{negative}
+                                (?:{separator}{RECEIPT_CHECK_COMPLEMENT}{separator}{completed})?
                             | {identity_denial}
                             | (?P<confirmed>
                                 {confirmed_identity}
@@ -1131,7 +1132,10 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
                     | (?P<implicit_topic_only>{implicit_subject})
                 )",
         ))
-        .expect("constant receipt continuation pattern")
+        .expect("constant receipt continuation pattern");
+        let reported_identity = regex::Regex::new(&format!(r"{identity_report}\z"))
+            .expect("constant identity report suffix");
+        (pattern, reported_identity)
     });
 
     // A competing topic needs its own asserted receipt. A mention of another
@@ -1146,6 +1150,15 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         };
         let matched = clause.get(0).expect("the matched receipt clause");
         let ending = rest[matched.end()..].trim_start();
+        if let Some(after_retraction) = retracted_identity_report_tail(ending)
+            .filter(|_| reported_identity.is_match(matched.as_str()))
+        {
+            // Discard only this report's evidence. Earlier state and later clauses still apply.
+            rest = after_retraction
+                .strip_prefix('が')
+                .unwrap_or_else(|| after_receipt_separator(after_retraction));
+            continue;
+        }
         let topic_only =
             clause.name("topic_only").is_some() || clause.name("implicit_topic_only").is_some();
         let receipt_link =
@@ -1222,6 +1235,28 @@ fn receipt_check_in_continuation(continuation: &str, topic: Option<&str>) -> Rec
         }
     }
     status
+}
+
+fn retracted_identity_report_tail(ending: &str) -> Option<&str> {
+    let next = ending
+        .strip_prefix('が')
+        .or_else(|| ending.strip_prefix(RECEIPT_COMMAS))?;
+    let next = trim_receipt_pause(next);
+    static RETRACTION: OnceLock<regex::Regex> = OnceLock::new();
+    let predicate = RETRACTION
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"\A(?:その|この)\s*報告[はが][\s、，,]*(?:誤り|間違い)(?:でした|だった|です|だ)",
+            )
+            .expect("constant identity report retraction pattern")
+        })
+        .find(next)?;
+    let ending = next[predicate.end()..].trim_start();
+    let asserted = ending.strip_prefix(RECEIPT_COMMAS).map_or_else(
+        || asserted_clause_ending(ending),
+        |tail| !starts_receipt_qualification(tail),
+    );
+    asserted.then_some(ending)
 }
 
 fn after_receipt_separator(text: &str) -> &str {

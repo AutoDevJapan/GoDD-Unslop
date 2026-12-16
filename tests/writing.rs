@@ -1647,6 +1647,61 @@ fn leading_action_checks_what_an_attributed_receipt_report_asserts() {
 }
 
 #[test]
+fn leading_action_keeps_receipt_evidence_when_an_identity_report_is_retracted() {
+    let opening = "追加の対応がありました。";
+    let receipt = "確認してもらえますか？という問い合わせが来たか調べたところ、届いていましたが、";
+    let assert_report = |text: &str, expected| {
+        let locations: Vec<_> = analyze(text)
+            .unwrap()
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "reader.result_location")
+            .map(|finding| (finding.start.byte, finding.end.byte))
+            .collect();
+        assert_eq!(locations, vec![(0, opening.len()); expected], "{text:?}");
+    };
+    for quote_pause in ["", "、"] {
+        let report = format!("別件であることが分かった{quote_pause}という報告がありました");
+        for clause_pause in ["", "、"] {
+            for (follow_up, expected) in [
+                ("その報告は誤りでした。", 0),
+                ("この報告が、間違いだった。", 0),
+                ("別の報告は誤りでした。", 1),
+                ("担当者は席を外していました。", 1),
+                ("その報告は誤りではありませんでした。", 1),
+                ("その報告は誤りだったら、連絡します。", 1),
+                ("その報告が誤りなら連絡します。", 1),
+                ("その報告は誤りでした、という訂正は撤回されました。", 1),
+                (
+                    "その報告は誤りでしたが、元の問い合わせは届いていないことが分かりました。",
+                    1,
+                ),
+                (
+                    "その報告は誤りでしたが元の問い合わせは届いていませんでした。",
+                    1,
+                ),
+                ("その報告は誤りでしたが元の問い合わせは届いていました。", 0),
+            ] {
+                let text = format!("{opening}{receipt}{report}が{clause_pause}{follow_up}");
+                assert_report(&text, expected);
+            }
+        }
+        let previous_pending = "同じ問い合わせかはまだ分かりませんでしたので、";
+        for identity in ["別件であることが分かった", "同じ問い合わせだと確認した"]
+        {
+            let text = format!(
+                "{opening}{receipt}{previous_pending}{identity}{quote_pause}という報告がありましたが、その報告は誤りでした。"
+            );
+            assert_report(&text, 1);
+        }
+        let hearsay = format!(
+            "{opening}{receipt}別件であることが分かった{quote_pause}とのことでしたが、その報告は誤りでした。"
+        );
+        assert_report(&hearsay, 0);
+    }
+}
+
+#[test]
 fn leading_action_distinguishes_confirmed_identity_corrections_from_other_receipts() {
     let opening = "追加の対応がありました。";
     let check = "確認してもらえますか？という問い合わせが来たか調べたところ、";
