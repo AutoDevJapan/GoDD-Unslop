@@ -44,3 +44,13 @@ godd-unslop rewrite slack-consultation-request.json
 > - **B案**は、通知の種類ごとに再試行回数を設定します。設定は増えますが、重要な通知だけ再試行回数を増やせます。
 >
 > 今回は重要な通知を優先したいので、僕はB案がよいと思っています。B案で進めてもいいですか？
+
+### 一投稿で着手を確認する
+
+実装を先に始めてよいか、一投稿で相談する例です。 [着手を確認する入力例](slack-start-approval-request.json)
+
+```sh
+godd-unslop rewrite slack-start-approval-request.json
+```
+
+`rewritten_text` には、呼び出し側の実装を先に始めたいという提案、同じ公開関数を使うので現行の設定で実装を始められるという理由、着手してよいかを尋ねる文が、この順で入ります。

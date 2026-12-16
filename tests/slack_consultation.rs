@@ -19,6 +19,13 @@ const ORIGINAL_WITH_HEADING: &str = concat!(
     "来週から使いたいので、私はA案を勧めます。来週はA案で進めてもいいですか？",
 );
 
+fn start_approval_request() -> Value {
+    serde_json::from_str(include_str!(
+        "../docs/guide-examples/slack-start-approval-request.json"
+    ))
+    .unwrap()
+}
+
 fn slack_thread_request(text: &str) -> Value {
     json!({
         "text": text,
@@ -80,6 +87,85 @@ fn rewrite_uses_the_skills_consultation_guidance() {
 }
 
 #[test]
+fn start_approval_guidance_applies_to_a_single_chat_post() {
+    let mut request = start_approval_request();
+    for scoped in [false, true] {
+        if scoped {
+            request["question"] = json!(
+                "内部方式と呼び出し側の着手について、何を提案し、なぜ先に着手できるか、相手に何を尋ねたいかを残してください。"
+            );
+        }
+        let prompt = prepare(&request).unwrap();
+        let (guidance, _) = prompt.split_once("\n入力JSON:\n").unwrap();
+        assert!(guidance.contains("一投稿でも、提案を先に述べ"));
+        assert!(guidance.contains("判断に必要な条件と着手できる理由を一文でつなぎ"));
+        assert!(guidance.contains("最後に着手してよいかを尋ねてください"));
+    }
+}
+
+fn has_ordered_start_approval(text: &str) -> bool {
+    let sentences: Vec<_> = text
+        .split_inclusive(['。', '？', '?'])
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .collect();
+    let has = |text: &str, words: &[&str]| words.iter().any(|word| text.contains(word));
+    let Some(reason) = sentences.iter().position(|sentence| {
+        sentence.contains("公開関数")
+            && has(sentence, &["同じ", "共通", "変わら"])
+            && has(sentence, &["現行の設定", "現在の設定", "今の設定"])
+            && has(sentence, &["ので", "ため", "から"])
+    }) else {
+        return false;
+    };
+    let earlier = &sentences[..reason];
+    let approval = sentences.iter().position(|sentence| {
+        has(sentence, &["着手", "始め"])
+            && has(sentence, &["いい", "よい", "よろしい", "問題", "大丈夫"])
+            && sentence.trim_end_matches(['。', '？', '?']).ends_with('か')
+    });
+    earlier.iter().any(|sentence| {
+        has(sentence, &["内部", "共通処理の方式"]) && has(sentence, &["別", "並行", "後で"])
+    }) && earlier.iter().any(|sentence| {
+        sentence.contains("呼び出し側")
+            && sentence.contains("実装")
+            && has(sentence, &["先に", "先行"])
+    }) && approval.is_some_and(|approval| reason < approval && approval + 1 == sentences.len())
+}
+
+#[test]
+fn start_approval_example_requires_the_reason_before_the_question() {
+    let proposal = "内部方式の判断は別に進め、呼び出し側の実装は先に始めたいです。";
+    let reason = "どちらの方式でも同じ公開関数を使うので、現行の設定で実装を始められます。";
+    let approval = "呼び出し側の実装に先に着手してもいいですか？";
+    assert!(has_ordered_start_approval(&format!(
+        "{proposal}\n{reason}\n{approval}"
+    )));
+    assert!(!has_ordered_start_approval(&format!(
+        "{approval}\n{proposal}\n{reason}"
+    )));
+    let unlinked = "どちらの方式でも同じ公開関数を使います。現行の設定で実装を始められます。";
+    assert!(!has_ordered_start_approval(&format!(
+        "{proposal}\n{unlinked}\n{approval}"
+    )));
+}
+
+#[test]
+#[ignore = "uses the existing Codex subscription login"]
+fn slack_start_approval_keeps_the_proposal_reason_and_question_in_one_post() {
+    let result = run(&start_approval_request()).unwrap();
+    let text = result["rewritten_text"].as_str().unwrap();
+    assert!(
+        !text
+            .lines()
+            .any(|line| matches!(line.trim(), "## 親投稿" | "## スレッド返信")),
+        "{text}"
+    );
+    assert!(has_ordered_start_approval(text), "{text}");
+    eprintln!("{text}");
+}
+
+#[test]
 fn split_rewrite_keeps_the_original_heading_and_its_spacing_protected() {
     let (_, details) = ORIGINAL_WITH_HEADING.split_once('。').unwrap();
     let valid = format!(
@@ -116,24 +202,80 @@ fn split_rewrite_keeps_root_tables_in_both_modes() {
             let mut request = slack_thread_request(&original);
             if scoped {
                 request["question"] = json!("再試行の現状と、相手に答えてほしいことは何ですか？");
-                request["context"]["situation"] =
-                    json!("Slackに載せる。親投稿とスレッド返信に分けてください。");
             }
-            assert!(
-                finish(&request, &original).is_ok(),
-                "unsplit, scoped={scoped}, {cell}"
-            );
-            match finish(&request, &rewritten) {
-                Ok(output) => assert_eq!(output["rewritten_text"], rewritten),
-                Err(error) => failures.push(format!("split, scoped={scoped}, {cell}: {error}")),
+            for situation in [
+                "Slackに載せる。親投稿とスレッド返信に分ける。",
+                "Slackの親投稿とスレッド返信の2つに分けてください。",
+                "親投稿とスレッド返信に分けていただけますか？",
+                "今回は、親投稿とスレッド返信に分けて書いてください！",
+                "前回は1投稿にまとめましたが、今回は親投稿とスレッド返信に分けてください。",
+                "親投稿とスレッド返信には分けないでください。訂正します。今回は親投稿とスレッド返信に分けてください。",
+            ] {
+                request["context"]["situation"] = json!(situation);
+                match finish(&request, &rewritten) {
+                    Ok(output) => assert_eq!(output["rewritten_text"], rewritten),
+                    Err(error) => {
+                        failures.push(format!("scoped={scoped}, {cell}, {situation}: {error}"))
+                    }
+                }
             }
-            if scoped || cell.contains("<br>") {
-                request["context"]["situation"] = json!("Slackの親投稿とスレッド返信に分けない。");
-                assert!(finish(&request, &rewritten).is_err());
+            for situation in [
+                "Slackの親投稿とスレッド返信に分けないでください。",
+                "前回はSlackの親投稿とスレッド返信に分けて、今回は1投稿にまとめてください。",
+                "以前は親投稿とスレッド返信に分けていました。",
+                "親投稿とスレッド返信に分けてください。訂正します。今回は一つの投稿にまとめます。",
+                "親投稿とスレッド返信に分けてください。訂正します。親投稿とスレッド返信には分けないでください。",
+                "前回の指定は「親投稿とスレッド返信に分ける」でした。",
+                "Slackの相談です。親投稿とスレッド返信に分ける？",
+                "Slackの相談です。親投稿とスレッド返信に分割しますか。",
+            ] {
+                request["context"]["situation"] = json!(situation);
+                assert!(finish(&request, &original).is_ok(), "{situation}");
+                if finish(&request, &rewritten).is_ok() {
+                    failures.push(format!(
+                        "unexpected split, scoped={scoped}, {cell}, {situation}"
+                    ));
+                }
             }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn current_single_post_correction_rejects_thread_wrappers_without_tables() {
+    let text = "通知の再試行について相談です。B案で進めてもいいですか？";
+    let mut request = slack_thread_request(text);
+    request["context"]["situation"] =
+        json!("前回は親投稿とスレッド返信に分けましたが、今回は一投稿にまとめてください。");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    assert!(finish(&request, text).is_ok());
+    assert!(finish(&request, split).is_err());
+}
+
+#[test]
+fn plain_tables_keep_their_sections_even_when_other_tables_have_breaks() {
+    let table = "| 手段 | 担当 |\n| --- | --- |\n| メール | 経理 |";
+    let second = "| 対象 | 設定 |\n| --- | --- |\n| 通知 | 無効 |";
+    for preamble in [
+        "",
+        "| 対象 | 現状 |\n| --- | --- |\n| 通知 | 未設定<br>確認中 |\n\n",
+    ] {
+        let original = format!("{preamble}## 現状\n\n{table}\n\n## 提案\n\n{second}\n");
+        let moved =
+            format!("{preamble}## 現状\n\n確認済みです。\n\n## 提案\n\n{table}\n\n{second}\n");
+        let swapped = format!("{preamble}## 現状\n\n{second}\n\n## 提案\n\n{table}\n");
+        for scoped in [false, true] {
+            let mut request = json!({"text": original});
+            if scoped {
+                request["question"] = json!("現状と提案を表で読めるようにしてください。");
+            }
+            assert!(finish(&request, &original).is_ok(), "scoped={scoped}");
+            for text in [&moved, &swapped] {
+                assert!(finish(&request, text).is_err(), "scoped={scoped}, {text}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -186,6 +328,24 @@ fn split_rewrite_still_treats_original_post_headings_as_sections() {
 }
 
 #[test]
+fn split_rewrite_distinguishes_a_new_wrapper_from_an_existing_same_name_heading() {
+    let parent = "## 親投稿\n\n通知について相談です。\n\n";
+    let reply = "## スレッド返信\n\n";
+    let table = "| 対象 | 現状 |\n| --- | --- |\n| 通知 | 再試行なし<br>要対応 |";
+    let original = format!("{table}\n\n{reply}B案で進めてもいいですか？");
+    let wrapped = format!("{parent}{reply}{original}");
+    let lost_heading = format!("{parent}{reply}{table}\n\nB案で進めてもいいですか？");
+    for scoped in [false, true] {
+        let mut request = slack_thread_request(&original);
+        if scoped {
+            request["question"] = json!("通知の現状と、着手する案を教えてください。");
+        }
+        assert!(finish(&request, &wrapped).is_ok(), "scoped={scoped}");
+        assert!(finish(&request, &lost_heading).is_err(), "scoped={scoped}");
+    }
+}
+
+#[test]
 #[ignore = "uses the existing Codex subscription login"]
 fn slack_thread_preserves_an_existing_comparison_heading_in_the_reply() {
     let result = run(&slack_thread_request(ORIGINAL_WITH_HEADING)).unwrap();
@@ -222,6 +382,31 @@ fn comparison_checks_require_the_email_attachment_and_dashboard_publication() {
         ),
         ("メールにCSVを添付します", "メールを使います", Err("A案")),
         (
+            "メールにCSVを添付します",
+            "メールにCSVを添付して共有します",
+            Ok(()),
+        ),
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付します。ただ、やはりメールにはCSVを添付しません",
+            Err("A案"),
+        ),
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付する、という方法は使いません",
+            Err("A案"),
+        ),
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付しません。同僚は「メールにCSVを添付します。」と提案しました",
+            Err("A案"),
+        ),
+        (
+            "メールにCSVを添付します",
+            "メールにCSVを添付しません。やはりメールにCSVを添付します",
+            Ok(()),
+        ),
+        (
             "ダッシュボードで公開します",
             "ダッシュボードで公開しません",
             Err("C案"),
@@ -236,6 +421,31 @@ fn comparison_checks_require_the_email_attachment_and_dashboard_publication() {
             "ダッシュボードを使います",
             Err("C案"),
         ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードに集計結果を載せます",
+            Ok(()),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードで公開します。ただ、今回の結果はダッシュボードで公開しません",
+            Err("C案"),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードで公開する、という方法は使いません",
+            Err("C案"),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードで公開しません。同僚は「ダッシュボードで公開します。」と提案しました",
+            Err("C案"),
+        ),
+        (
+            "ダッシュボードで公開します",
+            "ダッシュボードでは公開しません。やはりダッシュボードに集計結果を載せます",
+            Ok(()),
+        ),
     ] {
         assert!(EXAMPLE_OPTIONS.contains(original));
         let actual = check_comparison(&EXAMPLE_OPTIONS.replace(original, method), EXAMPLE_DECISION);
@@ -244,6 +454,66 @@ fn comparison_checks_require_the_email_attachment_and_dashboard_publication() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn comparison_checks_preserve_claims_duration_and_approval_scope() {
+    let mut failures = Vec::new();
+    for (source, changed, expected) in [
+        (
+            "すぐに始められますが",
+            "すぐに始められる、というわけではなく",
+            Err("A案の長所"),
+        ),
+        (
+            "各自で見られますが",
+            "各自で見られる、というわけではなく",
+            Err("B案の長所"),
+        ),
+        (
+            "期間を絞り込めますが",
+            "期間を絞り込める、というわけではなく",
+            Err("C案の長所"),
+        ),
+        ("2週間かかります", "12週間かかります", Err("C案の短所")),
+        ("2週間かかります", "１２週間かかります", Err("C案の短所")),
+        ("2週間かかります", "十二週間かかります", Err("C案の短所")),
+        ("2週間かかります", "二週間必要です", Ok(())),
+    ] {
+        assert!(EXAMPLE_OPTIONS.contains(source));
+        let actual = check_comparison(&EXAMPLE_OPTIONS.replace(source, changed), EXAMPLE_DECISION);
+        if actual != expected {
+            failures.push(format!("{changed}: {actual:?} != {expected:?}"));
+        }
+    }
+    let recommendation = EXAMPLE_DECISION.split_once('\n').unwrap().0;
+    for (closing, expected) in [
+        ("A案とB案で進めてもいいですか？", Err("B案で進めてよいか")),
+        (
+            "A案、それともB案で進めてもいいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "やはりC案にします。B案で進めてもいいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "やはりB案は見送ります。B案で進めてもいいですか？",
+            Err("B案で進めてよいか"),
+        ),
+        (
+            "改稿用に不足している情報を教えてください。B案で進めてもいいですか？",
+            Err("改稿前の確認"),
+        ),
+        ("同僚はC案にします。僕はB案で進めてもいいですか？", Ok(())),
+    ] {
+        let decision = format!("{recommendation}\n{closing}");
+        let actual = check_comparison(EXAMPLE_OPTIONS, &decision);
+        if actual != expected {
+            failures.push(format!("{closing}: {actual:?} != {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -1052,6 +1322,26 @@ fn comparison_checks_placement_decisions_with_immediacy_adverbs() {
         (
             "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\n直ちに、\nすぐに「置きません」と決めました",
             Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\n今すぐ「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は\r\nやはり「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。僕は\nただちに「共有フォルダーに\nCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n今すぐ「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\nただちに\n\n「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
         ),
         (
             "共有フォルダーにCSVを置きます。同僚は\n資料を確認し、\n僕は\n\nただちに「置きません」と決めました",
@@ -2482,6 +2772,16 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let (_, comparison) = comparison.split_once("A案").ok_or("A案")?;
     let (a, comparison) = comparison.split_once("B案").ok_or("B案")?;
     let (b, c) = comparison.split_once("C案").ok_or("C案")?;
+    let (boundaries, writer_prefix, speaker) = writer_patterns();
+    // A comma before a nominalizer does not end the claim being tested.
+    let continuation = Regex::new(r"、[\p{Zs}\t]*(という|こと|わけ)").unwrap();
+    let [a, b, c] = [a, b, c].map(|option| continuation.replace_all(option, "$1"));
+    let (a, b, c) = (a.as_ref(), b.as_ref(), c.as_ref());
+    let [a_claims, b_claims, c_claims] = [a, b, c].map(|option| {
+        let body = option.trim_start().trim_start_matches('*');
+        let body = body.strip_prefix(['は', '：', ':']).unwrap_or(body);
+        speaker_decision_text(body, &boundaries, &speaker)
+    });
     // Require an affirmative predicate to end at a clause boundary.
     // A matching verb stem also occurs in negatives such as 見られず.
     let clause_end = r"(?:[。！？、]|\r?\n|$|が|一方|ものの|けれど)";
@@ -2490,33 +2790,29 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
     let file = r"CSV(?:ファイル)?[をは]";
     let email = r"メール(?:に|で|へ)は?";
     let affirmative_suru = r"(?:します|する(?:案|方法)です|する|して|し)";
-    let send = r"送(?:ります|る|って|り)";
-    let attach = format!(r"添付(?:して{gap}{send}|{affirmative_suru})");
-    let attachment = format!(
-        r"(?:(?:{email}{gap}{file}|{file}{gap}{email}){gap}{attach}|{file}{gap}添付して{gap}メールで{gap}{send}|(?:メール添付で{gap}{file}|{file}{gap}メール添付で){gap}{send}){clause_end}"
+    let negative_suru = concat!(
+        r"(?:し(?:ません|ない(?:ようにします)?)|せず|",
+        r"する(?:(?:予定|つもり)はありません|(?:という)?(?:案|方法)[はを](?:使い|採用し)ません))",
     );
-    if !matches(a, &attachment) {
+    let send = r"送(?:ります|る|って|り)";
+    let send_or_share = format!(r"(?:{send}|共有{affirmative_suru})");
+    let attach = format!(
+        r"添付(?:(?<declined>{negative_suru})|して{gap}{send_or_share}|{affirmative_suru})"
+    );
+    let attachment = format!(
+        r"(?:(?:{email}{gap}{file}|{file}{gap}{email}){gap}{attach}|{file}{gap}添付して{gap}メールで{gap}{send_or_share}|(?:メール添付で{gap}{file}|{file}{gap}メール添付で){gap}{send_or_share}){clause_end}"
+    );
+    if !last_method_is_affirmative(&a_claims, &attachment) {
         return Err("A案");
     }
-    let (boundaries, writer_prefix, speaker) = writer_patterns();
-    let placement_body = b.trim_start().trim_start_matches('*');
-    let placement_body = placement_body
-        .strip_prefix(['は', '：', ':'])
-        .unwrap_or(placement_body);
-    let placement_text = speaker_decision_text(placement_body, &boundaries, &speaker);
-    if !keeps_shared_csv_placement(
-        &placement_text,
-        clause_end,
-        &boundaries,
-        &writer_prefix,
-        &speaker,
-    ) {
+    if !keeps_shared_csv_placement(&b_claims, clause_end, &boundaries, &writer_prefix, &speaker) {
         return Err("B案");
     }
+    let dashboard = format!(r"ダッシュボード(?:上)?(?:で|に|へ)は?{gap}(?:(?:集計)?結果を{gap})?");
     let publication = format!(
-        r"ダッシュボード(?:上)?(?:で|に|へ)は?{gap}(?:(?:集計)?結果を{gap})?(?:公開|掲載){affirmative_suru}{clause_end}"
+        r"{dashboard}(?:(?<declined>(?:公開|掲載){negative_suru}|載せ(?:ません|ない))|(?:公開|掲載){affirmative_suru}|載せ(?:ます|る|て)){clause_end}"
     );
-    if !matches(c, &publication) {
+    if !last_method_is_affirmative(&c_claims, &publication) {
         return Err("C案");
     }
     for (text, pattern, meaning) in [
@@ -2542,7 +2838,7 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         ),
         (
             c,
-            r"(?:2|２|二)週間[^。\n]*(?:かかる|かかります|必要(?:です)?|要します|要る)",
+            r"(?:^|[^\p{N}〇零一二三四五六七八九十百千万億兆])(?:2|２|二)週間[^。\n]*(?:かかる|かかります|必要(?:です)?|要します|要る)",
             "C案の短所",
         ),
     ] {
@@ -2584,6 +2880,12 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         r"{proposal_prefix}{proposal}。\s*(?:理由は[、\s]*)?{next_week}(?:からです|ためです|が理由です){sentence_end}"
     );
     let decision = speaker_decision_text(decision, &boundaries, &speaker);
+    if matches(
+        &decision,
+        r"(?:改稿|書き換え)[^。！？\r\n]*(?:不足|足りな)[^。！？\r\n]*(?:教え|確認|尋ね)",
+    ) {
+        return Err("改稿前の確認");
+    }
     // In these fixtures a standalone topic carries over a soft line break.
     let speaker_topic = Regex::new(SPEAKER_TOPIC).unwrap();
     let recommendation_end = [reason_first, proposal_first]
@@ -2618,6 +2920,14 @@ fn check_comparison(comparison: &str, decision: &str) -> Result<(), &'static str
         return Err("B案で進めてよいか");
     }
     Ok(())
+}
+
+fn last_method_is_affirmative(text: &str, pattern: &str) -> bool {
+    Regex::new(pattern)
+        .unwrap()
+        .captures_iter(text)
+        .last()
+        .is_some_and(|claim| claim.name("declined").is_none())
 }
 
 // Retain the B-plan decision and the referent of a later omission separately.
@@ -2868,7 +3178,8 @@ impl WriterChoice {
 const SPEAKER_TOPIC: &str = r"\A[\p{L}\p{N}・ー]+[はがも]、?\z";
 const SENTENCE_ENDS: [char; 3] = ['。', '？', '?'];
 const WRITER_SUBJECT: &str = r"[私僕][はが]";
-const DECISION_MODIFIERS: &str = r"(?:(?:今回は?|改めて|最終的に|ただちに|直ちに|すぐに)[、\s]*)*";
+const DECISION_MODIFIERS: &str =
+    r"(?:(?:今回は?|改めて|最終的に|(?:ただ|直)ちに|(?:今)?すぐ(?:に)?|やはり)[、\s]*)*";
 const CLAUSE_BOUNDARY: &str = r"(?:(?<predicate>ます|ました|ません|です|でした)が|としても)、";
 
 fn comparison_clauses<'a>(
@@ -2968,7 +3279,8 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
             }
             None
         });
-        if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
+        if !quoted.contains(['「', '『', '。', '？', '?'])
+            && quoted.lines().all(|line| !line.trim().is_empty())
             && let Some(prefix) = prefix
             && let Some(attribution) = quote_attribution.captures(&text[copied_until..])
             && (prefix.name("writer").is_some()
@@ -2982,7 +3294,9 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
                 // Carry the speaker into the next clause when the quote names them afterward.
                 visible.push_str(writer.as_str());
             }
-            visible.push_str(quoted);
+            for line in quoted.lines() {
+                visible.push_str(line.trim());
+            }
             visible.push('。');
             // Preserve the original line break after the attribution, including blank lines.
             copied_until += attribution
@@ -3038,7 +3352,9 @@ fn approval_target_from_statements(
     if !(after_recommendation.ends_with(['？', '?']) || closing.ends_with('か')) {
         return None;
     }
-    let alternative = format!(r"(?:(?<alternative>{METHOD_NAMES})(?:か|または)[、\s]*)?");
+    let alternative = format!(
+        r"(?:(?<alternative>{METHOD_NAMES})[ \t]*(?:か|と|や|、?(?:または|もしくは|それとも)|、)[、\s]*)?"
+    );
     let approval = format!(
         concat!(
             r"{alternative}(?<target>{methods}|この案)",
