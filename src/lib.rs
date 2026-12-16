@@ -717,13 +717,16 @@ const RECEIPT_POSITIVE: &str = r"(?:
     ありました | あった
     | (?:届き|来)ました | 届いた | 来た
     | (?:届いて|来て)い(?:ました|ます|た|る)
-    | (?:受領|受信)し(?:ました|た) | 受け取(?:りました|った)
+    | (?:受領|受信)し(?:ました|た) | 受け(?:取(?:りました|った)|ました|た)
 )";
 const RECEIPT_NEGATIVE: &str = r"(?:
-    届かなかった | 来なかった
+    届(?:きません(?:でした)?|か(?:なかった|ない))
+    | 来(?:ません(?:でした)?|なかった|ない)
     | (?:届いて|来て)い(?:ません(?:でした)?|なかった|ない)
-    | (?:受領|受信)し(?:ませんでした|なかった) | 受け取らなかった
+    | (?:受領|受信)し(?:ません(?:でした)?|なかった|ない)
+    | 受け(?:取ら)?(?:なかった|ない)
 )";
+const NEGATED_PREDICATE_SUFFIX: &str = r"(?:ません(?:でした)?|なかった|ない)";
 const WITHDRAWS: &str = r"(?:撤回し|取り消し|取消し)(?:ました|ます|た)";
 const WITHDRAWN: &str = r"(?:撤回|取り消|取消)され(?:ました|た)";
 
@@ -791,13 +794,15 @@ fn reports_quoted_request(attribution: &str) -> bool {
     let request = REQUEST.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let actor = format!(r"{RECEIPT_PARTICIPANT}(?:から|[がは]){separator}");
+        let verification = completed_check_suffix(separator);
         regex::Regex::new(&format!(
             r"(?x)\A
                 (?P<subject>(?:いう|の){separator}
                     (?:{RECEIPT_PARTICIPANT}からの{separator})?依頼[がはを]{separator}
                     (?:{actor})?)
-                (?P<inactive>{WITHDRAWS}|{WITHDRAWN}
-                    | (?:し|受け)ていません(?:でした)? | なかった | ありません(?:でした)?)?",
+                (?P<inactive>(?:{WITHDRAWS}|{WITHDRAWN}
+                    | (?:し|受け)(?:てい)?{NEGATED_PREDICATE_SUFFIX}
+                    | なかった | ありません(?:でした)?){verification})?",
         ))
         .expect("constant quoted request pattern")
     });
@@ -805,7 +810,8 @@ fn reports_quoted_request(attribution: &str) -> bool {
         return false;
     };
     if let Some(inactive) = request.name("inactive") {
-        return receipt_clause_boundary(&attribution[inactive.end()..], false).is_some();
+        return receipt_clause_boundary(&attribution[inactive.end()..], inactive.as_str())
+            .is_some();
     }
     let subject = request
         .name("subject")
@@ -818,15 +824,21 @@ fn withdraws_preceding_request(rest: &str) -> bool {
     let withdrawal = WITHDRAWAL.get_or_init(|| {
         let separator = r"[\s、，,]*";
         let lead_in = receipt_clause_lead_in(separator);
+        let withdrawal = withdrawal_predicate(separator);
+        let verification = completed_check_suffix(separator);
+        // A bare request topic in the immediately following sentence refers back to the request.
         regex::Regex::new(&format!(
-            r"(?x)\A{separator}{lead_in}(?:この|その)\s*依頼
-                (?:[はを]{separator}{WITHDRAWS}|[はが]{separator}{WITHDRAWN})",
+            r"(?x)\A{separator}{lead_in}(?:(?:この|その)\s*)?依頼{withdrawal}{verification}",
         ))
         .expect("constant request withdrawal pattern")
     });
     withdrawal
         .find(rest)
-        .is_some_and(|m| receipt_clause_boundary(&rest[m.end()..], false).is_some())
+        .is_some_and(|m| receipt_clause_boundary(&rest[m.end()..], m.as_str()).is_some())
+}
+
+fn withdrawal_predicate(separator: &str) -> String {
+    format!(r"(?:[はを]{separator}{WITHDRAWS}|[はが]{separator}{WITHDRAWN})")
 }
 
 fn receipt_sender(separator: &str) -> String {
@@ -837,7 +849,7 @@ fn reports_receipt(text: &str, topic: Option<&str>) -> bool {
     static REPORT: OnceLock<regex::Regex> = OnceLock::new();
     let pattern = REPORT.get_or_init(|| {
         let separator = r"[\s、，,]*";
-        let verification = receipt_verification_suffix(separator);
+        let verification = completed_check_suffix(separator);
         regex::Regex::new(&format!(
             r"(?x)\A(?:{RECEIPT_ADVERB}{separator})?
                 (?:(?P<positive>{RECEIPT_POSITIVE})|{RECEIPT_NEGATIVE}){verification}",
@@ -913,29 +925,49 @@ enum ReceiptBoundary<'a> {
 }
 
 /// Classify the clause ending before applying its evidence or scanning the next clause.
-fn receipt_clause_boundary(ending: &str, nominal: bool) -> Option<ReceiptBoundary<'_>> {
+fn receipt_clause_boundary<'a>(ending: &'a str, predicate: &str) -> Option<ReceiptBoundary<'a>> {
     let tail = ending.trim_start();
     if tail.is_empty() || tail.starts_with(['。', '！', '!']) {
         return Some(ReceiptBoundary::End);
     }
-    let next = tail.strip_prefix(RECEIPT_COMMAS).or_else(|| {
-        if let Some(clause) = tail.strip_prefix('が') {
-            return Some(clause);
-        }
-        if let Some(clause) = tail
-            .strip_prefix("ので")
-            .or_else(|| tail.strip_prefix("なので").filter(|_| nominal))
-        {
-            return asserted_causal_continuation(clause).then_some(clause);
-        }
-        tail.strip_prefix("から").filter(|clause| {
-            let clause = trim_receipt_pause(clause);
-            !clause.starts_with("といって") && !clause.starts_with("と言って")
-        })
-    })?;
+    let next = concessive_continuation(trim_receipt_pause(tail))
+        .or_else(|| tail.strip_prefix(RECEIPT_COMMAS))
+        .or_else(|| {
+            if let Some(clause) = tail.strip_prefix('が') {
+                // A desiderative suffix can start with the same が after the matched stem.
+                return (!clause.starts_with(['っ', 'ら', 'り', 'る', 'れ', 'ろ']))
+                    .then_some(clause);
+            }
+            if let Some(clause) = tail.strip_prefix("ので").or_else(|| {
+                tail.strip_prefix("なので").filter(|_| {
+                    ["未確認", "確認中", "不明", "確認済み"]
+                        .iter()
+                        .any(|status| predicate.ends_with(status))
+                })
+            }) {
+                return asserted_causal_continuation(clause).then_some(clause);
+            }
+            tail.strip_prefix("から").filter(|clause| {
+                let clause = trim_receipt_pause(clause);
+                !clause.starts_with("といって") && !clause.starts_with("と言って")
+            })
+        })?;
     let next = trim_receipt_pause(next);
     (!next.starts_with(['？', '?']) && !starts_receipt_qualification(next))
         .then_some(ReceiptBoundary::Continues(next))
+}
+
+fn concessive_continuation(tail: &str) -> Option<&str> {
+    let clause = tail
+        .strip_prefix("とはいえ")
+        .or_else(|| tail.strip_prefix("とは言え"))?;
+    // The potential verb and the concessive conjunction share their initial form.
+    static INFLECTION: OnceLock<regex::Regex> = OnceLock::new();
+    let inflection = INFLECTION.get_or_init(|| {
+        regex::Regex::new(r"\A(?:な(?:い|く|かった|ければ)|ま(?:す|せん|した)|て(?:い|お|は|も)|ず|ぬ|る|れば|そう)")
+            .expect("constant potential verb inflection")
+    });
+    (!inflection.is_match(clause)).then_some(clause)
 }
 
 fn asserted_causal_continuation(clause: &str) -> bool {
@@ -1009,7 +1041,7 @@ const RECEIPT_ACCURACY_QUESTION: &str = r"(?:
 
 const RECEIPT_ADVERB: &str = r"(?:実際に|確かに|既に|すでに)";
 
-fn receipt_verification_suffix(separator: &str) -> String {
+fn completed_check_suffix(separator: &str) -> String {
     format!(r"(?:{separator}{RECEIPT_CHECK_COMPLEMENT}{separator}{COMPLETED_CHECK})?")
 }
 
@@ -1066,7 +1098,7 @@ fn reports_receipt_check_result(tail: &str, topic: &str) -> bool {
         let result_topic = format!(
             r"(?:{RECEIPT_REFERENCE}\s*)?(?P<result_topic>{RECEIPT_MESSAGE})[がはを]{separator}",
         );
-        let verification = receipt_verification_suffix(separator);
+        let verification = completed_check_suffix(separator);
         regex::Regex::new(&format!(
             r"(?x)\A
                 {separator}(?:どうか{separator})?(?:を{separator})?
@@ -1098,8 +1130,7 @@ fn asserted_receipt_result(
     initial: ReceiptCheck,
 ) -> bool {
     let ending = &sentence[predicate.end()..];
-    let nominal = predicate.as_str().ends_with("確認済み");
-    match receipt_clause_boundary(ending, nominal) {
+    match receipt_clause_boundary(ending, predicate.as_str()) {
         Some(ReceiptBoundary::End) => matches!(initial, ReceiptCheck::Confirmed),
         Some(ReceiptBoundary::Continues(tail)) => matches!(
             receipt_check_in_continuation(tail, topic, initial),
@@ -1122,15 +1153,16 @@ fn receipt_check_in_continuation(
         let message = format!(r"{RECEIPT_MESSAGE}|件");
         let reference = format!(r"(?P<reference_kind>{reference_kind})\s*(?P<reference>{message})");
         let formal_receipt = r"(?:受領|受信)し";
-        let receiving_past = format!(r"(?:受け取(?:った|りました)|{formal_receipt}(?:た|ました))");
-        let implicit_subject =
-            format!(r"(?:(?:{receipt_verb}|{receiving_past})\s*(?:の|もの)|それ)[はが]");
+        let receiving_past = format!(
+            r"(?:受け(?:取(?:った|りました)|た|ました)|{formal_receipt}(?:た|ました))"
+        );
+        let implicit_subject = format!(r"(?:{receipt_verb}\s*(?:の|もの)|それ)[はが]");
         let subject = format!(
             r"(?:(?P<subject_kind>{reference_kind})\s*(?P<subject_reference>{message})[はがも]
                 |{implicit_subject})"
         );
         let other = format!(r"(?:別件(?:の{RECEIPT_MESSAGE})?|別の(?:{RECEIPT_MESSAGE}|件))");
-        let verified_receipt_suffix = receipt_verification_suffix(separator);
+        let verified_receipt_suffix = completed_check_suffix(separator);
         let identity_copula = r"(?:だ|である)";
         let quoted_identity = format!(r"{identity_copula}とは?");
         let nominalized_identity =
@@ -1155,20 +1187,22 @@ fn receipt_check_in_continuation(
         let noun = r"[\p{Han}\p{Katakana}ー0-9０-９]+";
         let adjuncts = format!(
             r"(?:(?:(?:同じ|ほぼ)?{noun}(?:の{noun})*(?:に|で|から|まで)[はも]?
-                |先ほど|別途|すでに|[今昨][朝日夜晩]){separator})*"
+                |先ほど|別途|{RECEIPT_ADVERB}|[今昨][朝日夜晩]){separator})*"
         );
+        let marked_topic = format!(r"[はがもを]{separator}{adjuncts}");
         let other_origin =
             format!(r"(?:別の|他の)\s*[\p{{Han}}\p{{Katakana}}ー]+からも{separator}");
         let other_arrival = format!(
-            r"(?:{receipt_verb}|(?:届いて|来て)おり(?:ました|ます)
+            r"(?:(?:{receipt_verb}|(?:届いて|来て)おり(?:ました|ます)){verified_receipt_suffix}
                 |(?P<arrival_link>(?:届いて|来て)(?:いて|おり)|届き|あり))"
         );
         let receiving_stem = format!(r"(?:受け取って|{formal_receipt}て)");
         let other_reception = format!(
-            r"(?:{receiving_past}|{receiving_stem}(?:い(?:る|た|ます|ました)|おり(?:ます|ました))
+            r"(?:(?:{receiving_past}|{receiving_stem}(?:い(?:る|た|ます|ました)|おり(?:ます|ました)))
+                    {verified_receipt_suffix}
                 |(?P<receiving_link>{receiving_stem}(?:いて|おり)?|受け取り|{formal_receipt}))"
         );
-        let negative = r"(?:ません(?:でした)?|なかった|ない)";
+        let negative = NEGATED_PREDICATE_SUFFIX;
         let embedded_question = r"(?:なの|の)?か(?:どうか)?[はをが]?";
         let uncertain = format!(
             r"(?:{embedded_question}|{quoted_identity}){separator}(?:まだ{separator})?
@@ -1200,13 +1234,13 @@ fn receipt_check_in_continuation(
                     | {different_receipt}
                     | {reference}{separator}
                         (?:
-                            (?:[はがも]{separator}{adjuncts}{receipt_verb}{separator})?{uncertain}
-                            | [はがも]{separator}(?:まだ{separator})?{RECEIPT_NEGATIVE}
+                            (?:{marked_topic}{receipt_verb}{separator})?{uncertain}
+                            | {marked_topic}(?:まだ{separator})?{RECEIPT_NEGATIVE}
                                 {verified_receipt_suffix}
                             | {identity_denial}
                             | (?P<confirmed>
                                 {confirmed_identity}
-                                | [はがも]{separator}{adjuncts}{receipt_verb}{verified_receipt_suffix}
+                                | {marked_topic}{receipt_verb}{verified_receipt_suffix}
                             )
                             | (?P<topic_only>[はがもを])
                         )
@@ -1240,10 +1274,7 @@ fn receipt_check_in_continuation(
                 .strip_prefix(RECEIPT_COMMAS)
                 .is_some_and(asks_about_stated_receipt);
         let linked_receipt = !questioned && receipt_link && pattern.is_match(ending);
-        let nominal = ["未確認", "確認中", "不明", "確認済み"]
-            .iter()
-            .any(|status| matched.as_str().ends_with(status));
-        let boundary = receipt_clause_boundary(ending, nominal);
+        let boundary = receipt_clause_boundary(ending, matched.as_str());
 
         if reported_identity.is_match(matched.as_str()) {
             let correction = match boundary {
@@ -1342,15 +1373,17 @@ fn retracted_identity_report_tail(next: &str) -> Option<&str> {
         .get_or_init(|| {
             let separator = r"[\s、，,]*";
             let lead_in = receipt_clause_lead_in(separator);
+            let withdrawal = withdrawal_predicate(separator);
+            let verification = completed_check_suffix(separator);
             regex::Regex::new(&format!(
                 r"(?x)\A{separator}{lead_in}(?:その|この)\s*報告
-                    (?:[はが]{separator}(?:(?:誤り|間違い)(?:でした|だった|です|だ)|{WITHDRAWN})
-                    | [をは]{separator}{WITHDRAWS})",
+                    (?:{withdrawal}|[はが]{separator}(?:誤り|間違い)(?:でした|だった|です|だ))
+                    {verification}",
             ))
             .expect("constant identity report retraction pattern")
         })
         .find(next)?;
-    match receipt_clause_boundary(&next[predicate.end()..], false)? {
+    match receipt_clause_boundary(&next[predicate.end()..], predicate.as_str())? {
         ReceiptBoundary::End => Some(""),
         ReceiptBoundary::Continues(tail) => Some(tail),
     }

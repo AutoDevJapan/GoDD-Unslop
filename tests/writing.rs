@@ -2211,9 +2211,10 @@ fn leading_action_checks_qualifications_before_applying_receipt_evidence() {
 #[test]
 fn leading_action_reads_later_evidence_for_the_same_message() {
     let opening = ADDITIONAL_NOTICE;
-    let message = "資料をご確認ください。というメールが";
-    let checked = "先方から来たか調べたところ、元のメールは";
-    for observation in ["届いていました", "受信しました", "届いたと判明した"] {
+    let message = "資料をご確認ください。というメール";
+    let checked = "が先方から来たか調べたところ、元のメールは";
+    for observation in ["が届いていました", "を受信しました", "が届いたと判明した"]
+    {
         for connector in ["が", "ので", "から"] {
             for pause in ["", "、"] {
                 let lead = format!("{opening}{message}{observation}{connector}{pause}");
@@ -2251,7 +2252,7 @@ fn leading_action_reads_later_evidence_for_the_same_message() {
         ("該当のメールを共有します。", 0),
     ] {
         assert_leading_action_count(
-            &format!("{opening}{message}届いた、ということで、{consequence}"),
+            &format!("{opening}{message}が届いた、ということで、{consequence}"),
             expected,
         );
     }
@@ -2295,5 +2296,133 @@ fn leading_action_links_a_report_to_its_explicit_withdrawal_in_the_next_sentence
         ("担当者に連絡しました。その報告を取り消しました。", 1),
     ] {
         assert_leading_action_count(&format!("{opening}{tail}"), expected);
+    }
+}
+
+#[test]
+fn leading_action_reads_a_concession_as_a_separate_clause() {
+    let receipt = "ご確認ください。というメールが届いた";
+    let withdrawal = "ご確認ください。この依頼は取り消した";
+    for predicate in [receipt, withdrawal] {
+        for pause in ["", "、"] {
+            for (tail, count) in [
+                ("とはいえ対応は済んでいます。", 0),
+                ("とはいえ、対応は済んでいます。", 0),
+                ("とはいえません。", 1),
+                ("とはいえないと思います。", 1),
+                ("とは言えません。", 1),
+                ("とは言えていません。", 1),
+                ("とは断定できません。", 1),
+            ] {
+                assert_leading_action_count(
+                    &format!("{ADDITIONAL_NOTICE}{predicate}{pause}{tail}"),
+                    count,
+                );
+            }
+        }
+    }
+    assert_leading_action_count(
+        &format!("{ADDITIONAL_NOTICE}{receipt}、とはいえ元のメールかは未確認です。"),
+        1,
+    );
+    for (tail, count) in [
+        ("が、見積書は共有済みです。", 0),
+        ("がっているだけです。", 1),
+        ("がる人がいます。", 1),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{withdrawal}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_checks_the_object_of_reception_and_later_corrections() {
+    let inquiry = "ご確認ください。というメール";
+    for (tail, count) in [
+        ("を受信しましたが、元のメールを受信したか未確認です。", 1),
+        ("を受信しましたが、別のメールを受信したかは未確認です。", 0),
+        (
+            "が届かなかったと判明しましたが、再確認すると元のメールを受信したことが分かりました。",
+            0,
+        ),
+        (
+            "が届いていましたが、元のメールは確かに届きませんでした。",
+            1,
+        ),
+        ("が届いていましたが、別のメールは届きませんでした。", 0),
+        (
+            "が届きましたが、別のメールも届いたと判明したので、調べるとそれは別件でした。",
+            0,
+        ),
+        (
+            "が届きましたが、別のメールも届いたと判明したので、元のメールかは未確認です。",
+            1,
+        ),
+        (
+            "が届きましたが、別のメールも届いたとは言えませんから、調べるとそれは別件でした。",
+            1,
+        ),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{inquiry}{tail}"), count);
+    }
+
+    let pending = "見積書を確認していただけますか？という問い合わせが届いたか調べたところ、届いていましたが、同じ問い合わせかは未確認でしたので照合したところ、";
+    for (tail, count) in [
+        ("元の問い合わせは確かに届いていました。", 0),
+        ("元の問い合わせは今朝確かに届いていたと判明しました。", 0),
+        ("別の問い合わせは確かに届いていました。", 1),
+        ("元の問い合わせは確かに届きませんでした。", 1),
+        ("元の問い合わせは確かに届いた、と仮定します。", 1),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{pending}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_requires_a_confirmed_withdrawal_of_the_referenced_request_or_report() {
+    for (tail, count) in [
+        ("依頼は取り消します。", 0),
+        ("この依頼は取り消します。", 0),
+        ("別件の依頼は取り消します。", 1),
+        ("先方からの依頼は取り消します。", 1),
+        ("依頼は取り消していません。", 1),
+        ("依頼を取り消した、とすれば共有は不要です。", 1),
+        ("この依頼は取り消されたことが分かりました。", 0),
+    ] {
+        assert_leading_action_count(
+            &format!("{ADDITIONAL_NOTICE}見積書をご確認ください。{tail}"),
+            count,
+        );
+    }
+
+    let report = "見積書を確認していただけますか？という問い合わせが届いたか調べたところ、届いていましたが、別件だったという報告がありましたが、";
+    for (tail, count) in [
+        ("その報告は撤回されたことが分かりました。", 0),
+        ("私がその報告を取り消したと確認しました。", 0),
+        ("別の報告は撤回されたことが分かりました。", 1),
+        ("その報告は撤回されたか確認中です。", 1),
+        ("その報告は撤回されたと仮定します。", 1),
+        (
+            "その報告は撤回されたことが分かりましたが、元の問い合わせかは未確認です。",
+            1,
+        ),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{report}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_keeps_the_qualification_of_a_reported_request() {
+    let request = "見積書を確認していただけますか？";
+    for (tail, count) in [
+        ("との依頼を受けました。", 0),
+        ("との依頼を先方から受けました。", 0),
+        ("という依頼はしていない。", 0),
+        ("という依頼はしませんでした。", 0),
+        ("との依頼を受けた、とは言えません。", 1),
+        ("との依頼を受けたと仮定してください。", 1),
+        ("との依頼を受けたが、照合すると別件でした。", 1),
+        ("との依頼を受けましたが、別の依頼は受けていません。", 0),
+    ] {
+        assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{request}{tail}"), count);
     }
 }
