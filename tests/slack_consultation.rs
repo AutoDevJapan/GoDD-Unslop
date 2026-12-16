@@ -405,6 +405,91 @@ fn comparison_checks_the_shared_csv_method_in_both_orders() {
             Err("B案"),
         ),
         (
+            "共有フォルダーにCSVを置きます。しかし僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ僕は置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、僕は「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、\r\n「共有フォルダーにCSVを置きません」\r\nと僕が決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし置きません",
+            Err("B案"),
+        ),
+        ("共有フォルダーにCSVを置きます。ただ置きません", Err("B案")),
+        (
+            "共有フォルダーにCSVを置きます。\r\n\r\nただ、CSVは共有フォルダーに置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。ただ、僕は共有フォルダーにCSVを置きます",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、同僚は共有フォルダーにCSVを置きません",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、同僚は「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、置きませんか？",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、やはり置きません",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きません。ただ、僕は「共有フォルダーにCSVを置きます」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ同僚は「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、僕は「CSVをローカルフォルダーに置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、僕は「共有フォルダーにPDFを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、\n「共有フォルダーにCSVを置きません」\nと僕が決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、僕は「共有フォルダーにCSVを置きません」\n\nと決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ同僚は\r\n「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし、僕は\r\n\r\n「共有フォルダーにCSVを置きません」と決めました",
+            Ok(()),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。しかし僕は\r\n「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
+            "共有フォルダーにCSVを置きます。ただ、\n僕は\n「共有フォルダーにCSVを置きません」と決めました",
+            Err("B案"),
+        ),
+        (
             "共有フォルダーにCSVを置きます。\r\nしかし、\r\n置きません",
             Err("B案"),
         ),
@@ -2136,13 +2221,10 @@ fn keeps_shared_csv_placement(
 
 fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> bool {
     let (earlier_lines, current_line) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
-    let current_line = current_line.trim();
-    let placement_intro = |text: &str| {
-        is_recommendation_intro(text) || matches!(text.trim_end_matches('、'), "しかし" | "ただ")
-    };
+    let current_line = strip_contrastive_conjunction(current_line.trim());
     let current_line = match current_line.split_once('、') {
-        Some((intro, rest)) if placement_intro(intro.trim()) => rest.trim_start(),
-        _ if placement_intro(current_line) => "",
+        Some((intro, rest)) if is_recommendation_intro(intro.trim()) => rest.trim_start(),
+        _ if is_recommendation_intro(current_line) => "",
         _ => current_line,
     };
     let current_line = current_line
@@ -2164,7 +2246,8 @@ fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> 
         if line.is_empty() {
             break;
         }
-        if placement_intro(line) {
+        let line = strip_contrastive_conjunction(line);
+        if line.is_empty() || is_recommendation_intro(line) {
             continue;
         }
         if speaker_topic.is_match(line) {
@@ -2175,6 +2258,15 @@ fn is_writer_placement(prefix: &str, speaker: &Regex, speaker_topic: &Regex) -> 
         }
     }
     true
+}
+
+fn strip_contrastive_conjunction(text: &str) -> &str {
+    ["しかし", "ただ"]
+        .into_iter()
+        .find_map(|conjunction| text.strip_prefix(conjunction))
+        .map_or(text, |rest| {
+            rest.trim_start_matches(|ch: char| ch == '、' || ch.is_whitespace())
+        })
 }
 
 // These phrases introduce the recommendation without naming a speaker.
@@ -2338,9 +2430,20 @@ fn speaker_decision_text(text: &str, boundaries: &Regex, speaker: &Regex) -> Str
         let lead_in = boundary
             .as_ref()
             .map_or(sentence, |end| &sentence[end.end()..])
-            .trim();
+            .trim_start();
+        // A connective can introduce a quote across soft line breaks in the same paragraph.
+        let crosses_blank_line = lead_in
+            .trim_end_matches(|ch: char| ch.is_whitespace() && ch != '\n')
+            .lines()
+            .any(|line| line.trim().is_empty());
+        let speaker_lead = lead_in.trim_end();
+        let speaker_lead = if crosses_blank_line {
+            speaker_lead
+        } else {
+            strip_contrastive_conjunction(speaker_lead)
+        };
         if !quoted.contains(['「', '『', '。', '？', '?', '\n'])
-            && let Some(prefix) = speaker.captures(lead_in)
+            && let Some(prefix) = speaker.captures(speaker_lead)
             && let Some(attribution) = quote_attribution.captures(&text[copied_until..])
             && (prefix.name("writer").is_some()
                 || attribution.name("writer").is_some()
