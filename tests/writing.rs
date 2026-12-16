@@ -2176,3 +2176,124 @@ fn a_visual_line_break_does_not_shorten_a_sentence() {
         vec![1, 1]
     );
 }
+
+#[test]
+fn leading_action_checks_qualifications_before_applying_receipt_evidence() {
+    let opening = ADDITIONAL_NOTICE;
+    let message = "資料をご確認ください。というメールが";
+    let report = "届いていましたが、別件だとのことですが、";
+    for pause in ["", "、", "，", ","] {
+        for tail in [
+            "とは限りません。",
+            "とは言えません。",
+            "とすれば再確認します。",
+        ] {
+            assert_leading_action_count(&format!("{opening}{message}届いた{pause}{tail}"), 1);
+            assert_leading_action_count(
+                &format!("{opening}{message}{report}その報告は撤回された{pause}{tail}"),
+                1,
+            );
+        }
+        assert_leading_action_count(
+            &format!("{opening}{message}{report}その報告を撤回した{pause}なんてことはありません。"),
+            1,
+        );
+    }
+    for correction in [
+        "その報告を取り消しました。",
+        "念のため確かめたところ、その報告は誤りでした。",
+        "私が照合した結果、この報告は誤りでした。",
+    ] {
+        assert_leading_action_count(&format!("{opening}{message}{report}{correction}"), 0);
+    }
+}
+
+#[test]
+fn leading_action_reads_later_evidence_for_the_same_message() {
+    let opening = ADDITIONAL_NOTICE;
+    let message = "資料をご確認ください。というメールが";
+    let checked = "先方から来たか調べたところ、元のメールは";
+    for observation in ["届いていました", "受信しました", "届いたと判明した"] {
+        for connector in ["が", "ので", "から"] {
+            for pause in ["", "、"] {
+                let lead = format!("{opening}{message}{observation}{connector}{pause}");
+                for (tail, expected) in [
+                    ("念のため照合すると別件でした。", 1),
+                    ("元のメールかどうかは未確認です。", 1),
+                    ("別のメールは届かなかったと判明しました。", 0),
+                    ("担当者に転送しました。", 0),
+                ] {
+                    assert_leading_action_count(&format!("{lead}{tail}"), expected);
+                }
+            }
+        }
+    }
+
+    for (statement, expected) in [
+        ("届いていました。", 0),
+        ("届いていたことが確認済みなので担当者に転送しました。", 0),
+        ("届かなかったと判明しました。", 1),
+        (
+            "届かなかったと判明しましたが、確認すると元のメールは届いていました。",
+            0,
+        ),
+        (
+            "届いていましたが、元のメールは届かなかったと判明しました。",
+            1,
+        ),
+    ] {
+        assert_leading_action_count(&format!("{opening}{message}{checked}{statement}"), expected);
+    }
+
+    for (consequence, expected) in [
+        ("照合したところ、別件でした。", 1),
+        ("同じメールかどうかは未確認です。", 1),
+        ("該当のメールを共有します。", 0),
+    ] {
+        assert_leading_action_count(
+            &format!("{opening}{message}届いた、ということで、{consequence}"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn leading_action_distinguishes_reported_and_withdrawn_requests_from_current_requests() {
+    let opening = concat!(
+        "先ほどの案内に、もう一つ対応がありました。",
+        "資料をご確認ください。"
+    );
+    for (tail, expected) in [
+        ("という依頼がありました。", 0),
+        ("との依頼が先方から届いていました。", 0),
+        ("との先方からの依頼は取り消しました。", 0),
+        ("という依頼はしていません。", 0),
+        ("という依頼が届いたら共有してください。", 1),
+        ("という依頼が届きましたが、照合すると別件でした。", 1),
+        ("との依頼が届きましたが、元の依頼かは未確認です。", 1),
+        ("との依頼が届きましたが、別の依頼は撤回されました。", 0),
+        ("この依頼は取り消します。", 0),
+        ("私がその依頼を撤回しました。", 0),
+        ("この依頼は撤回された、とは言えません。", 1),
+        ("この依頼を取り消した、とすれば再確認します。", 1),
+        ("先方からの依頼は取り消しました。", 1),
+        ("別の依頼は取り消しました。", 1),
+        ("メールが届いていました。", 1),
+    ] {
+        assert_leading_action_count(&format!("{opening}{tail}"), expected);
+    }
+}
+
+#[test]
+fn leading_action_links_a_report_to_its_explicit_withdrawal_in_the_next_sentence() {
+    let opening = "先ほどの案内に、もう一つ対応がありました。資料をご確認ください。というメールが届いていましたが、別件だとのことでした。";
+    for (tail, expected) in [
+        ("その報告を取り消しました。", 0),
+        ("念のため確認した結果、この報告は誤りでした。", 0),
+        ("その報告は撤回された、とは言えません。", 1),
+        ("別の報告を取り消しました。", 1),
+        ("担当者に連絡しました。その報告を取り消しました。", 1),
+    ] {
+        assert_leading_action_count(&format!("{opening}{tail}"), expected);
+    }
+}
