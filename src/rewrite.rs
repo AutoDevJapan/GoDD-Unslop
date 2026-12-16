@@ -1705,44 +1705,70 @@ fn refers_to_post(lead: &str) -> bool {
 /// A topic can be a compound (工程表), a coincidental ending (発表),
 /// or an object of a verb in a reason (相手は表も見るので).
 fn layout_object(before: &str, noun: &str, after: &str) -> bool {
-    static REPORTED_ACTION: LazyLock<Regex> = LazyLock::new(|| {
+    // Check who governs the predicate. In 「先方が作った資料は読むと長い」
+    // the subject belongs to the modifier, not the reason after 資料.
+    static ACTOR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A[」』”]?[はも](?:すでに|既に|後で|あとで|じっくり|よく|一緒に|必ず|先に|すぐに?|改めて)*",
-            r"(?:読[むんみまめ]|見(?:る|て|た|ま|な|せ)|開[くきいけ]|使[ういっえ]|",
-            r"(?:確認|参照|利用|チェック|添付|閲覧|共有)(?:する|すれ|し))",
+            r"(?:先方|相手|上司|同僚|担当者?|お客様|顧客|チーム|社員|利用者|ユーザー|",
+            r"私たち|私|僕|皆さん|皆様|部長|課長|読み手|話し手|聞き手|受け手|参加者|第三者|さん|様|氏)[はがも]",
         ))
-        .expect("verb acting on an attachment in a reason")
+        .expect("an independent subject before an attachment")
     });
-    if before.contains(['は', 'が', 'も']) && REPORTED_ACTION.is_match(after) {
-        return false;
+    static MODIFIER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:[っいてしきけげせめれべ]た|[んい]だ|[てでいすべせけめれ]る|",
+            r"\p{Han}[たるうくぐすつぬぶむ]|(?:中|済み|用)の)",
+        ))
+        .expect("a verb modifying the attachment")
+    });
+    if let Some(actor) = ACTOR.find_iter(before).last() {
+        let modifier = &before[actor.end()..];
+        let modifies_object = actor.as_str().ends_with('が') && MODIFIER.is_match(modifier);
+        if !modifies_object
+            && after
+                .trim_start_matches(['」', '』', '”'])
+                .starts_with(['は', 'も'])
+        {
+            return false;
+        }
     }
-    let is_katakana = |c: char| ('ァ'..='ヿ').contains(&c);
+    // Compounds keep their head noun by default. Exclude unrelated
+    // lexical endings, including occupational names ending in リスト.
     match noun {
         "図" => !before.ends_with(['意', '指', '合', '構']),
         "表" => !before.ends_with(['発', '公', '代', '辞']),
         "段落" => !before.ends_with('一'),
-        // A suffix in the same run of katakana is part of a word unless
-        // it forms a recognized name for content.
-        _ if noun.starts_with(is_katakana) && before.ends_with(is_katakana) => {
+        "リスト" => ![
+            "アナ",
+            "スペシャ",
+            "ジャーナ",
+            "スタイ",
+            "ミニマ",
+            "ソ",
+            "ギタ",
+            "ボーカ",
+            "サイク",
+        ]
+        .iter()
+        .any(|stem| before.ends_with(stem)),
+        "コード" => {
+            before.ends_with("アドレス")
+                || !["レ", "エン", "デ", "ドレス"]
+                    .iter()
+                    .any(|stem| before.ends_with(stem))
+        }
+        "リンク" => {
             let stem = before
-                .rsplit(|c: char| !is_katakana(c))
+                .rsplit(|c: char| !('ァ'..='ヿ').contains(&c))
                 .next()
                 .unwrap_or("");
-            match noun {
-                "リスト" => matches!(
-                    stem,
-                    "チェック" | "リンク" | "タスク" | "メール" | "ユーザー" | "アドレス" | "マイ"
-                ),
-                "コード" => matches!(
-                    stem,
-                    "サンプル" | "ソース" | "プログラム" | "テスト" | "エラー"
-                ),
-                "リンク" => matches!(stem, "シェア" | "ハイパー" | "ダウンロード"),
-                "ファイル" => !stem.ends_with("プロ"),
-                "テキスト" => matches!(stem, "プレーン" | "リッチ" | "サンプル"),
-                _ => true,
-            }
+            !matches!(
+                stem,
+                "ド" | "ソフトド" | "エナジード" | "スポーツド" | "ウェルカムド" | "シュ"
+            )
         }
+        "ファイル" => !before.ends_with("プロ"),
+        "テキスト" => !before.ends_with("コン"),
         _ => true,
     }
 }
