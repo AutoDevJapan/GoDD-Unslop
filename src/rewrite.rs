@@ -1631,10 +1631,14 @@ fn refers_to_post(lead: &str) -> bool {
     // verb. Do not silently discard an unrecognized topic before a comma.
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド)",
-            r"(?:に?[はをも]|に|については?|の件は?)?(?:やはり|やっぱり)?\z",
+            r"\A(?:この|今回の)?(?:Slackの)?(?:投稿|メッセージ|相談文?|本文|スレッド返信|スレッド|返信)",
+            r"(?:に?[はをも]|について|に関して|の件|のこと|のほう|に\z|\z)",
         ))
         .expect("valid layout subject")
+    });
+    static EXPLICIT_TOPIC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:[はをも]\z|について|に関して|の件|のこと|のほう|の方|[はも].+(?:のため|都合で|ので|ますが|ですが))")
+            .expect("explicit topic before a layout request")
     });
     // Classify the end of a preface, so a modifier before an apology or
     // reason need not be known in advance. A noun or its topic marker stays.
@@ -1642,23 +1646,35 @@ fn refers_to_post(lead: &str) -> bool {
         Regex::new(concat!(
             r"(?:ます|です|ません|ました|でした|ごめん(?:なさい)?|恐れながら)(?:が|けれども?)?\z|",
             r"(?:を考え|を踏まえ|を優先し|を重視し|に配慮し|に合わせ|を見直し)て\z|",
-            r"(?:のため|都合で|理由で|ので|念のために)\z|",
-            r"\A(?:あの?|え[えっー]?と?|いえ|いや|ただ|やはり|やっぱり|訂正して)\z",
+            r"(?:のために?|都合で|理由で|ので|重視で|ないけど|悪いけど|ごめんね)\z|",
+            r"\A(?:あの?ー?|え[えっー]?と?|うーん|ちなみに|失礼|いえ|いや|ただ|やはり|やっぱり|訂正して)\z",
         ))
         .expect("valid correction preface")
     });
     static COUNT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:[二2２]つ?|ふたつ)に\z").expect("valid post count"));
-    lead.split(['、', ',', '，'])
-        .flat_map(str::split_whitespace)
-        .all(|part| {
-            let topic = COUNT.replace(part, "");
-            let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
-                .iter()
-                .find_map(|word| topic.strip_prefix(word))
-                .unwrap_or(&topic);
-            topic.is_empty() || SUBJECT.is_match(topic) || PREFACE.is_match(topic)
-        })
+    // Read back from the verb. A nearer explicit subject overrides a
+    // preceding reason, but an interjection does not replace the subject.
+    for part in lead
+        .rsplit(['、', ',', '，'])
+        .flat_map(|s| s.split_whitespace().rev())
+    {
+        let topic = COUNT.replace(part, "");
+        let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
+            .iter()
+            .find_map(|word| topic.strip_prefix(word))
+            .unwrap_or(&topic);
+        if topic.is_empty() {
+            continue;
+        }
+        if SUBJECT.is_match(topic) {
+            return true;
+        }
+        if EXPLICIT_TOPIC.is_match(topic) || !PREFACE.is_match(topic) {
+            return false;
+        }
+    }
+    true
 }
 
 fn chat_post_layout(context: &Value) -> ChatPostLayout {
@@ -1682,13 +1698,13 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         Regex::new(concat!(
             r"\Aと\s*(?:の(?:こと|依頼|指示|お願い|話)|いう|ありました|",
             r"(?:[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|に)\s*)?",
-            r"(?:言われ|頼まれ|伝えられ|書かれ|求められ|依頼され|指示され|聞き)|",
+            r"(?:言われ|頼まれ|伝えられ|書かれ|求められ|お願いされ|依頼され|指示され|聞き)|",
             r"[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|が|は)(?:聞|言|書|伝|依頼|指示|頼|話))",
         ))
         .expect("valid quoted layout attribution")
     });
     static WRITER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\Aと\s*(?:私|僕|俺|わたし|ぼく|自分)[はが]\s*(?:伝え|言い|言った|頼み|指示し|書き|書いた)")
+        Regex::new(r"\Aと\s*(?:私|僕|俺|わたし|ぼく|自分)(?:[はが]|から)\s*(?:伝え|言い|言った|頼み|指示し|書き|書いた)")
             .expect("valid first-person attribution")
     });
     static NEGATED_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
@@ -1707,7 +1723,8 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         let combine = format!(
             r"(?:(?:{one_post})?(?:まとめ|し)て{polite}|(?:{one_post})?まとめます|お願いします)"
         );
-        let preference = r"(?:(?:いい|よい|大丈夫|けっこう|結構)(?:です)?|(?:かまい|構い)ません)";
+        let preference =
+            r"(?:(?:いい|よい|大丈夫|けっこう|結構)(?:です|と思います)?|(?:かまい|構い)ません)";
         Regex::new(&format!(
             r"(?x)\A(?:
                 し?ない(?:で(?:(?:おいて)?{polite}|{combine}|{preference})?|(?:まま|よう)に(?:して{polite}|お願いします)
