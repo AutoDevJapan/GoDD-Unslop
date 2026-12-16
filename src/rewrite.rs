@@ -1662,17 +1662,18 @@ fn refers_to_post(lead: &str) -> bool {
     });
     static COUNT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:[二2２]つ?|ふたつ)に\z").expect("valid post count"));
+    static WHEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:今日|本日|明日|今夜|昨日)(?:のところ)?[はも](?:特に)?\z")
+            .expect("time of a layout request")
+    });
     // Read back from the verb. A nearer explicit subject overrides a
     // preceding reason, but an interjection does not replace the subject.
     for part in lead
         .rsplit(['、', ',', '，'])
         .flat_map(|s| s.split_whitespace().rev())
     {
-        let part = part
-            .strip_suffix("今日は")
-            .or_else(|| part.strip_suffix("今日も"))
-            .unwrap_or(part);
-        let topic = COUNT.replace(part, "");
+        let part = WHEN.replace(part, "");
+        let topic = COUNT.replace(&part, "");
         let topic = ["ただ", "やはり", "やっぱり", "訂正して"]
             .iter()
             .find_map(|word| topic.strip_prefix(word))
@@ -1688,16 +1689,62 @@ fn refers_to_post(lead: &str) -> bool {
             let Some(object) = matched.name("object") else {
                 return true;
             };
-            let noun = &topic[..object.end()];
-            !["意図", "発表", "公表", "代表", "プロファイル", "ドリンク"]
-                .iter()
-                .any(|word| noun.ends_with(word))
+            layout_object(
+                &topic[..object.start()],
+                object.as_str(),
+                &topic[object.end()..],
+            )
         });
         if other || !PREFACE.is_match(topic) {
             return false;
         }
     }
     true
+}
+
+/// A topic can be a compound (工程表), a coincidental ending (発表),
+/// or an object of a verb in a reason (相手は表も見るので).
+fn layout_object(before: &str, noun: &str, after: &str) -> bool {
+    static REPORTED_ACTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A[」』”]?[はも](?:すでに|既に|後で|あとで|じっくり|よく|一緒に|必ず|先に|すぐに?|改めて)*",
+            r"(?:読[むんみまめ]|見(?:る|て|た|ま|な|せ)|開[くきいけ]|使[ういっえ]|",
+            r"(?:確認|参照|利用|チェック|添付|閲覧|共有)(?:する|すれ|し))",
+        ))
+        .expect("verb acting on an attachment in a reason")
+    });
+    if before.contains(['は', 'が', 'も']) && REPORTED_ACTION.is_match(after) {
+        return false;
+    }
+    let is_katakana = |c: char| ('ァ'..='ヿ').contains(&c);
+    match noun {
+        "図" => !before.ends_with(['意', '指', '合', '構']),
+        "表" => !before.ends_with(['発', '公', '代', '辞']),
+        "段落" => !before.ends_with('一'),
+        // A suffix in the same run of katakana is part of a word unless
+        // it forms a recognized name for content.
+        _ if noun.starts_with(is_katakana) && before.ends_with(is_katakana) => {
+            let stem = before
+                .rsplit(|c: char| !is_katakana(c))
+                .next()
+                .unwrap_or("");
+            match noun {
+                "リスト" => matches!(
+                    stem,
+                    "チェック" | "リンク" | "タスク" | "メール" | "ユーザー" | "アドレス" | "マイ"
+                ),
+                "コード" => matches!(
+                    stem,
+                    "サンプル" | "ソース" | "プログラム" | "テスト" | "エラー"
+                ),
+                "リンク" => matches!(stem, "シェア" | "ハイパー" | "ダウンロード"),
+                "ファイル" => !stem.ends_with("プロ"),
+                "テキスト" => matches!(stem, "プレーン" | "リッチ" | "サンプル"),
+                _ => true,
+            }
+        }
+        _ => true,
+    }
 }
 
 fn chat_post_layout(context: &Value) -> ChatPostLayout {
@@ -1721,13 +1768,13 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
         Regex::new(concat!(
             r"\Aと\s*(?:の(?:こと|依頼|指示|お願い|話)|いう|ありました|",
             r"(?:[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|に)\s*)?",
-            r"(?:言われ|頼まれ|伝えられ|書かれ|求められ|お願いされ|依頼され|指示され|聞き)|",
+            r"(?:言われ|頼まれ|伝えられ|書かれ|求められ|お願いされ|依頼され|指示され|聞き|聞かれ|尋ねられ)|",
             r"[\p{Han}ァ-ヿ]+(?:さん|様|氏)?(?:から|が|は)(?:聞|言|書|伝|依頼|指示|頼|話))",
         ))
         .expect("valid quoted layout attribution")
     });
     static WRITER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\Aと\s*(?:私|僕|俺|わたし|ぼく|自分)(?:[はが]|から)\s*(?:伝え|言い|言った|頼み|指示し|書き|書いた)")
+        Regex::new(r"\Aと\s*(?:私|僕|俺|わたし|ぼく|自分)(?:[はが]|から)\s*(?:伝え|言い|言った|頼み|指示し|書き|書いた|聞き|聞いた|尋ねま|尋ねた)")
             .expect("valid first-person attribution")
     });
     static NEGATED_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
@@ -1832,6 +1879,11 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
                             | "てお願いします"
                             | "てくれますか"
                             | "て送ってください"
+                            | "てもらえませんか"
+                            | "ていただけませんか"
+                            | "てほしいのですが"
+                            | "て送ってもらえますか"
+                            | "てもらってもいいですか"
                             | "ましょう"
                     ) || (!is_question && following == "る")
                 } else {
