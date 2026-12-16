@@ -765,7 +765,7 @@ fn has_reader_step(lead: &str) -> bool {
     static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い|かめ|けて|せて|べて?)?",
+            r"読(?:み|んで)ご?\z|[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い|かめ|けて|せて|べて?)?",
             r"(?:(?:いただき|くださり|もらい)|(?:の|た|いただいた|くださった|もらった)(?:うえ|上)(?:で)?)",
             r"(?:ご?[\p{Han}ァ-ヿ]+(?:な点)?(?:が|は|などが)?)?\z",
         ))
@@ -807,28 +807,9 @@ fn has_reader_step(lead: &str) -> bool {
         ))
         .expect("verb describing custody of an item")
     });
-    // Acknowledging circumstances is a courtesy, but understanding the
-    // terms and taking care with specific data are actions for the reader.
-    static ACKNOWLEDGMENT: OnceLock<regex::Regex> = OnceLock::new();
-    let acknowledgment = ACKNOWLEDGMENT.get_or_init(|| {
-        regex::Regex::new(
-            r"ご?(?:理解|了承|承知|配慮)(?:いただき|くださり|(?:の|いただいた)(?:うえ|上)で?)\z",
-        )
-        .expect("acknowledgment before a request")
-    });
     lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
-        if !step.is_match(clause) {
+        if !step.is_match(clause) || courtesy_acknowledgment(clause) {
             return false;
-        }
-        if let Some(m) = acknowledgment.find(clause) {
-            let context = &clause[..m.start()];
-            if !context.ends_with(['を', 'に', 'へ'])
-                || ["事情を", "状況を", "都合を", "ご迷惑を"]
-                    .iter()
-                    .any(|word| context.ends_with(word))
-            {
-                return false;
-            }
         }
         let Some(object) = relative_object.captures_iter(clause).last() else {
             return !other_actor.is_match(clause);
@@ -850,6 +831,42 @@ fn has_reader_step(lead: &str) -> bool {
         }
         !other_actor.is_match(action)
     })
+}
+
+/// Keep a specific object (利用規約を) or direction (騒音に), but do not
+/// turn a request for understanding about a delay into an action item.
+fn courtesy_acknowledgment(clause: &str) -> bool {
+    static ACKNOWLEDGMENT: OnceLock<regex::Regex> = OnceLock::new();
+    let acknowledgment = ACKNOWLEDGMENT.get_or_init(|| {
+        regex::Regex::new(
+            r"ご?(?:理解|了承|承知|配慮)(?:いただき|くださり|(?:の|いただいた)(?:うえ|上)で?)\z",
+        )
+        .expect("acknowledgment before a request")
+    });
+    let Some(m) = acknowledgment.find(clause) else {
+        return false;
+    };
+    let context = &clause[..m.start()];
+    if context.ends_with("読んで") || context.ends_with("読み") {
+        return false;
+    }
+    !context.ends_with(['を', 'に', 'へ'])
+        || [
+            "事情を",
+            "状況を",
+            "都合を",
+            "ご迷惑を",
+            "混雑を",
+            "遅延を",
+            "不便を",
+            "趣旨を",
+            "経緯を",
+            "背景を",
+            "本件を",
+            "システムの変更を",
+        ]
+        .iter()
+        .any(|word| context.ends_with(word))
 }
 
 /// A sign-off is not a new request unless it names a task or object.
@@ -903,8 +920,9 @@ fn is_sign_off(sentence: &str) -> bool {
         .split(RECEIPT_COMMAS)
         .flat_map(str::split_whitespace)
         .all(|phrase| {
-            courtesy.is_match(phrase)
-                && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
+            courtesy_acknowledgment(phrase)
+                || courtesy.is_match(phrase)
+                    && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
         })
 }
 
@@ -928,10 +946,17 @@ fn asks_for_acceptance(sentence: &str) -> bool {
         .find(sentence);
     acceptance.is_some_and(|found| {
         let lead = &sentence[..found.start()];
-        let specific_task = found.as_str().contains("ご協力")
-            && ["アンケート", "記入", "回答", "提出", "入力"]
-                .iter()
-                .any(|task| lead.contains(task));
+        let specific_task = found.as_str().starts_with("ご理解")
+            && found.as_str().contains("ご協力")
+            && ["への", "に", "の"].iter().any(|particle| {
+                lead.trim_end()
+                    .strip_suffix(particle)
+                    .is_some_and(|object| {
+                        ["アンケート", "記入", "回答", "提出", "入力"]
+                            .iter()
+                            .any(|task| object.ends_with(task))
+                    })
+            });
         !(specific_task || has_reader_step(lead))
     })
 }
