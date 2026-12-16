@@ -765,8 +765,8 @@ fn has_reader_step(lead: &str) -> bool {
     static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
-            r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い)?",
-            r"(?:(?:いただき|くださり)|(?:の|た|いただいた|くださった)(?:うえ|上)(?:で)?)",
+            r"[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い|かめ|けて|せて)?",
+            r"(?:(?:いただき|くださり|もらい)|(?:の|た|いただいた|くださった|もらった)(?:うえ|上)(?:で)?)",
             r"(?:ご?[\p{Han}ァ-ヿ]+(?:な点)?(?:が|は|などが)?)?\z",
         ))
         .expect("reader action before a condition")
@@ -778,6 +778,8 @@ fn has_reader_step(lead: &str) -> bool {
             r"(?:お客様|[\p{Han}ァ-ヿ]+(?:さん|様|氏))(?:[がは]|の[^を、，,]*\z)|",
             r"(?:システム|ツール|プログラム)(?:側)?(?:が|で|にて)自動|",
             r"(?:到着|完了|終了|納品済み)の(?:うえ|上)|",
+            r"(?:察し|賢察|推察|理解|了承|承知|容赦|配慮|自愛)",
+            r"(?:いただき|くださり|(?:の|いただいた)(?:うえ|上)で?)\z|",
             r"(?:いつも|平素より|日頃から|日頃より|先日|このたび|この度).*?ご(?:利用|愛顧|支援|協力)いただき\z|",
             r"(?:\A|(?:先日|このたび|この度)(?:は|も)?)ご注文いただき\z",
         ))
@@ -790,29 +792,39 @@ fn has_reader_step(lead: &str) -> bool {
         // an item. The head noun may have its own adjective before it.
         regex::Regex::new(concat!(
             // Exclude counts (二つ) and adverbs (早く) before the object.
-            r"(?:\p{Han}[うぐすぬぶむるた]|[書描置引届聞続動働開解抜付築]く|[待持立]つ|",
+            r"(?P<verb>\p{Han}[うぐすぬぶむるた]|[書描置引届聞続動働開解抜付築]く|[待持立]つ|",
             r"[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
             r"したい|[すてでいえけげせべめれ]る)",
             r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の]+を",
         ))
         .expect("modified object before a request")
     });
+    static RECEIVED: OnceLock<regex::Regex> = OnceLock::new();
+    let received = RECEIVED.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:届いた|受け?取った|受けとった|残る|残った|預かった|受け付けた|",
+            r"(?:受領|保管|到着|受付|受信|受理)(?:した|している))\z",
+        ))
+        .expect("verb describing custody of an item")
+    });
     lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
         if !step.is_match(clause) {
             return false;
         }
-        let Some(object) = relative_object.find_iter(clause).last() else {
+        let Some(object) = relative_object.captures_iter(clause).last() else {
             return !other_actor.is_match(clause);
         };
-        let action = &clause[object.end()..];
+        let action = &clause[object.get(0).expect("whole object").end()..];
         // A place of receipt can govern the check itself. In
         // 「先方で届いた書類を確認」 keep 先方 as the actor unless the
         // request explicitly addresses the reader (e.g. ご確認).
-        let prefix = &clause[..object.start()];
-        if !action.starts_with(['ご', 'お'])
-            && ["届い", "受け取っ", "受けとっ", "受取っ", "残る"]
+        let prefix = &clause[..object.name("verb").expect("object modifier").end()];
+        let addresses_reader = action.starts_with(['ご', 'お'])
+            || ["いただ", "頂", "もら", "くださ", "下さ"]
                 .iter()
-                .any(|verb| clause[..object.end()].contains(verb))
+                .any(|word| action.contains(word));
+        if !addresses_reader
+            && received.is_match(prefix)
             && (prefix.contains('で') || prefix.contains("にて"))
         {
             return !other_actor.is_match(clause);
@@ -854,13 +866,24 @@ fn is_sign_off(sentence: &str) -> bool {
     // An apology about specific work can still name the requested task.
     static TASK: OnceLock<regex::Regex> = OnceLock::new();
     let named_task = TASK.get_or_init(|| {
-        regex::Regex::new(r"(?:のご?(?:確認|修正|作成|提出|送付|入力|手配|対応|チェック|レビュー)|作業)で(?:お手数|ご面倒)")
+        regex::Regex::new(r"(?:のご?(?:確認|修正|作成|提出|送付|入力|手配|対応|チェック|レビュー)|(?:確認|修正|入力|提出|送付|記入|登録|チェック|レビュー)作業)で(?:お手数|ご面倒)")
             .expect("task before a courtesy")
+    });
+    static WRITER_WORK: OnceLock<regex::Regex> = OnceLock::new();
+    let writer_work = WRITER_WORK.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:当社|弊社|先方|同僚|私ども|こちら)(?:で|側)?の",
+            r"(?:確認|修正|作成|提出|送付|入力|手配|対応|記入|登録|チェック|レビュー)(?:作業)?で(?:お手数|ご面倒)",
+        ))
+        .expect("work attributed to another actor")
     });
     sentence[..found.start()]
         .split(RECEIPT_COMMAS)
         .flat_map(str::split_whitespace)
-        .all(|phrase| courtesy.is_match(phrase) && !named_task.is_match(phrase))
+        .all(|phrase| {
+            courtesy.is_match(phrase)
+                && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
+        })
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -869,7 +892,9 @@ fn asks_for_acceptance(sentence: &str) -> bool {
     let acceptance = ACCEPTANCE
         .get_or_init(|| {
             regex::Regex::new(concat!(
-                r"(?:放念|安心|了承|承知おき|容赦|理解|許し|自愛|愛顧|引き立て|鞭撻|配慮|",
+                r"(?:放念|安心|了承|承知おき|容赦|理解|許し|自愛|愛顧|引き立て|鞭撻|",
+                r"(?:ご理解(?:と|・|、|及び)?|今後とも|引き続き)ご協力|",
+                r"\A(?:何卒|どうぞ)?ご配慮(?:の(?:ほど|程)|を?賜りますよう)|",
                 r"(?:今後とも|引き続き|変わらぬ|日頃の)ご支援)",
                 r"(?:の(?:ほど|程)?|を)?[、，,\s]*(?:ください|下さい|",
                 r"(?:(?:ください|いただき|賜り)ますよう[、，,\s]*)?",
