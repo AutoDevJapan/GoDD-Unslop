@@ -719,6 +719,7 @@ const LATER_REQUEST_ENDINGS: &[&str] = &[
     "いただけますでしょうか",
     "てほしいです",
     "てもらえると助かります",
+    "頼みます",
 ];
 
 fn ends_with_request(sentence: &str, endings: &[&str]) -> bool {
@@ -733,17 +734,56 @@ fn request_is_neutralized(rest: &str) -> bool {
 /// A request that applies only if something comes up leaves no task now.
 fn asks_only_on_condition(sentence: &str) -> bool {
     static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
+    static CONTACT: OnceLock<regex::Regex> = OnceLock::new();
+    static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
     let condition = CONDITION.get_or_init(|| {
         regex::Regex::new(r"場合(?:に)?[は、，,]|あれば|あったら|(?:あり|ござい)ましたら")
             .expect("constant conditional request pattern")
     });
-    let Some(found) = condition.find(sentence) else {
+    let optional_contact = CONTACT.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:不明な?点[はがも]|必要に応じて|お気軽に)[^。！？]*",
+            r"(?:お?問い合わ?せ|ご?連絡|ご?相談|お知らせ)(?:ください|下さい|を?お願いします)\z",
+        ))
+        .expect("optional contact pattern")
+    });
+    let Some(found) = condition
+        .find(sentence)
+        .or_else(|| optional_contact.find(sentence))
+    else {
         return false;
     };
-    // In 「確認のうえ、不備があれば連絡」 only the second action is conditional.
-    !["のうえ", "の上", "たうえで", "た上で"]
-        .iter()
-        .any(|marker| sentence[..found.start()].contains(marker))
+    // The reader may have to check a document even if contact is optional.
+    // A third party's check or mere arrival does not impose a step on the reader.
+    let step = READER_STEP.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:\A|[、，,\sを]|代わりに)(?:ご[\p{Han}]+の|",
+            r"[\p{Han}]+して(?:いただい|くださっ)た)(?:うえ|上)(?:で)?",
+        ))
+        .expect("reader action before a condition")
+    });
+    !step.is_match(&sentence[..found.start()])
+}
+
+/// A sign-off is not a new request unless it names a task or object.
+fn is_sign_off(sentence: &str) -> bool {
+    static CLOSING: OnceLock<regex::Regex> = OnceLock::new();
+    static OBJECT: OnceLock<regex::Regex> = OnceLock::new();
+    let closing = CLOSING.get_or_init(|| {
+        regex::Regex::new(r"(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します)\z")
+            .expect("closing salutation")
+    });
+    let Some(found) = closing.find(sentence) else {
+        return false;
+    };
+    let object = OBJECT.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:を|のほど|の程|確認|対応|返信|作成|提出|連絡|検討|送付|承認|手続き)",
+            r"[\s、，,]*(?:(?:何卒|どうぞ|引き続き)[\s、，,]*)?\z",
+        ))
+        .expect("task or object before a salutation")
+    });
+    !object.is_match(&sentence[..found.start()])
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -751,11 +791,9 @@ fn asks_for_acceptance(sentence: &str) -> bool {
     static ACCEPTANCE: OnceLock<regex::Regex> = OnceLock::new();
     ACCEPTANCE
         .get_or_init(|| {
-            regex::Regex::new(concat!(
+            regex::Regex::new(
                 r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します))\z",
-                r"|\A(?:[\s、，,]*(?:以上|引き続き|今後とも|お手数ですが|何卒|どうぞ))*",
-                r"[\s、，,]*(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します)\z",
-            ))
+            )
             .expect("constant acceptance request pattern")
         })
         .is_match(sentence)
@@ -775,6 +813,7 @@ fn leaves_reader_request(rest: &str) -> bool {
         if ends_with_request(sentence, LATER_REQUEST_ENDINGS)
             && !asks_only_on_condition(sentence)
             && !asks_for_acceptance(sentence)
+            && !is_sign_off(sentence)
             && !request_is_neutralized(after)
         {
             return true;
@@ -819,11 +858,11 @@ fn continues_reported_utterance(rest: &str) -> bool {
         let sender = receipt_sender(separator);
         regex::Regex::new(&format!(
             r"(?x)\A(?:
-                のこと(?:です|でした|だ)(?:\z|[。！!])
-                | {RECEIPT_PARTICIPANT}[がは]{separator}
+                の(?:こと|お話)(?:です|でした|だ)(?:\z|[。！!])
+                | {RECEIPT_PARTICIPANT}(?:[がは]|から){separator}
                     (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
                     | 言(?:いました|った) | [書聞](?:きました|いた)
-                    | 書いてい(?:ます|ました|る|た))
+                    | (?:書いて|聞いて|言って)い(?:ます|ました|る|た))
                 | (?P<receipt>
                     (?:(?:いう|の){separator})?(?:{sender})?
                     (?P<topic>{RECEIPT_MESSAGE})[がはを]{separator}(?:{sender})?
@@ -1224,19 +1263,24 @@ fn asserted_receipt_result(
 
 /// The sentence after a receipt report, without its opening connective.
 fn next_sentence_about_receipt(ending: &str) -> &str {
-    let next = ending
+    let mut next = ending
         .trim_start()
         .trim_start_matches(['。', '！', '!'])
         .trim_start();
-    let next = next
-        .split_once(SENTENCE_ENDS)
-        .and_then(|(sentence, rest)| {
-            ["に聞きました", "に尋ねました", "に確認しました"]
-                .iter()
-                .any(|suffix| sentence.ends_with(suffix))
-                .then_some(rest.trim_start())
-        })
-        .unwrap_or(next);
+    while let Some((sentence, rest)) = next.split_once(SENTENCE_ENDS) {
+        if !["聞きました", "尋ねました", "確認しました"]
+            .iter()
+            .any(|verb| {
+                sentence
+                    .trim_end()
+                    .strip_suffix(verb)
+                    .is_some_and(|subject| subject.ends_with('に') || subject.ends_with("にも"))
+            })
+        {
+            break;
+        }
+        next = rest.trim_start();
+    }
     for connective in [
         "ただし",
         "けれども",
