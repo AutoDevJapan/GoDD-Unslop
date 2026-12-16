@@ -1636,14 +1636,16 @@ fn refers_to_post(lead: &str) -> bool {
         ))
         .expect("valid layout subject")
     });
-    // A reason can have a topic of its own ("今日は時間がないので").
-    // Preserve an explicit object of the split even when a reason follows.
+    // Match a complete topic, not a suffix such as 表 in 発表. In a reason
+    // like 「リンクを貼ると長いので」, を belongs to the intervening verb.
     static OTHER_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?:[はをも]\z|について|に関して|の件|のこと|のほう|の方)|",
-            r"(?i:添付(?:ファイル|資料)?|ファイル|資料|csv|pdf|画像|写真|動画|図表?|表|グラフ|",
-            r"リスト|一覧|見出し|段落|箇条書き|コード|リンク|データ|テキスト)",
-            r"(?:の扱い)?(?:[はもを]|(?:なん)?です(?:が|けれども?)?\z)",
+            r"(?:\A|[のとや・])(?:この|その|あの|各)?",
+            r"(?i:添付|(?:添付)?(?:ファイル|資料|csv|pdf|画像|写真|動画)|(?:発表|参考|配布)資料|",
+            r"図|(?:図|比較|集計|一覧|予定|対応|料金|時刻)?表|グラフ|リスト|一覧|見出し|段落|",
+            r"箇条書き|コード|リンク|データ|テキスト)",
+            r"(?:の扱い)?(?:[はも]|(?:なん)?です(?:が|けれども?)?\z)",
         ))
         .expect("explicit non-post object")
     });
