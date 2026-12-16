@@ -1707,28 +1707,29 @@ fn refers_to_post(lead: &str) -> bool {
 fn layout_object(before: &str, noun: &str, after: &str) -> bool {
     // Check who governs the predicate. In 「先方が作った資料は読むと長い」
     // the subject belongs to the modifier, not the reason after 資料.
-    static ACTOR: LazyLock<Regex> = LazyLock::new(|| {
+    // Roles and department names are open-ended. Look for an independent
+    // topic followed by a predicate about reading or using the material.
+    static READER_PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?:先方|相手|上司|同僚|担当者?|お客様|顧客|チーム|社員|利用者|ユーザー|",
-            r"私たち|私|僕|皆さん|皆様|部長|課長|読み手|話し手|聞き手|受け手|参加者|第三者|さん|様|氏)[はがも]",
+            r"\A[はも](?:すでに|既に|後で|あとで|じっくり|よく|一緒に|必ず|先に|すぐに?|改めて)*",
+            r"(?:読[むんまめ]|読み(?:ま|た)|見(?:る|て|たい|ま|ない|せ)|開[くきいけ]|使[ういっえ]|",
+            r"必要|欲しい|比べ|確かめ|(?:確認|参照|利用|チェック|添付|閲覧|共有|印刷|説明|ダウンロード)(?:する|すれ|し))",
         ))
-        .expect("an independent subject before an attachment")
+        .expect("predicate of a reason about using an attachment")
     });
     static MODIFIER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?:[っいてしきけげせめれべ]た|[んい]だ|[てでいすべせけめれ]る|",
-            r"\p{Han}[たるうくぐすつぬぶむ]|(?:中|済み|用)の)",
+            r"\p{Han}[たるうくぐすぬぶむ]|(?:中|済み)の|[\p{Han}ァ-ヿ]な|(?:し|た|き|やす|にく)い)",
         ))
-        .expect("a verb modifying the attachment")
+        .expect("a predicate modifying an attachment")
     });
-    if let Some(actor) = ACTOR.find_iter(before).last() {
-        let modifier = &before[actor.end()..];
-        let modifies_object = actor.as_str().ends_with('が') && MODIFIER.is_match(modifier);
-        if !modifies_object
-            && after
-                .trim_start_matches(['」', '』', '”'])
-                .starts_with(['は', 'も'])
-        {
+    if let Some((subject, modifier)) = before.rsplit_once(['は', 'が', 'も']) {
+        let tail = after.trim_start_matches(['」', '』', '”']);
+        let relative = before[subject.len()..].starts_with('が') && MODIFIER.is_match(modifier);
+        let time_topic =
+            matches!(subject, "今日" | "本日" | "明日" | "今夜" | "今週") && tail.starts_with('は');
+        if !subject.is_empty() && !relative && !time_topic && READER_PREDICATE.is_match(tail) {
             return false;
         }
     }
@@ -1748,6 +1749,9 @@ fn layout_object(before: &str, noun: &str, after: &str) -> bool {
             "ギタ",
             "ボーカ",
             "サイク",
+            "ヴォーカ",
+            "ファイナ",
+            "ゼネラ",
         ]
         .iter()
         .any(|stem| before.ends_with(stem)),
@@ -1762,10 +1766,20 @@ fn layout_object(before: &str, noun: &str, after: &str) -> bool {
                 .rsplit(|c: char| !('ァ'..='ヿ').contains(&c))
                 .next()
                 .unwrap_or("");
-            !matches!(
-                stem,
-                "ド" | "ソフトド" | "エナジード" | "スポーツド" | "ウェルカムド" | "シュ"
-            )
+            stem != "シュ"
+                && (!stem.ends_with('ド')
+                    || [
+                        "ロード",
+                        "コード",
+                        "スライド",
+                        "クラウド",
+                        "カード",
+                        "ガイド",
+                        "ボード",
+                        "ワード",
+                    ]
+                    .iter()
+                    .any(|suffix| stem.ends_with(suffix)))
         }
         "ファイル" => !before.ends_with("プロ"),
         "テキスト" => !before.ends_with("コン"),
