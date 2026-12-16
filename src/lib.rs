@@ -716,6 +716,9 @@ const LATER_REQUEST_ENDINGS: &[&str] = &[
     "お願いいたします",
     "お願い致します",
     "お願いできますか",
+    "いただけますでしょうか",
+    "てほしいです",
+    "てもらえると助かります",
 ];
 
 fn ends_with_request(sentence: &str, endings: &[&str]) -> bool {
@@ -730,14 +733,17 @@ fn request_is_neutralized(rest: &str) -> bool {
 /// A request that applies only if something comes up leaves no task now.
 fn asks_only_on_condition(sentence: &str) -> bool {
     static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
-    CONDITION
-        .get_or_init(|| {
-            regex::Regex::new(
-                r"(?:場合(?:に)?[はもで、，,]|あれば|あったら|(?:あり|ござい)ましたら)",
-            )
+    let condition = CONDITION.get_or_init(|| {
+        regex::Regex::new(r"場合(?:に)?[は、，,]|あれば|あったら|(?:あり|ござい)ましたら")
             .expect("constant conditional request pattern")
-        })
-        .is_match(sentence)
+    });
+    let Some(found) = condition.find(sentence) else {
+        return false;
+    };
+    // In 「確認のうえ、不備があれば連絡」 only the second action is conditional.
+    !["のうえ", "の上", "たうえで", "た上で"]
+        .iter()
+        .any(|marker| sentence[..found.start()].contains(marker))
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -745,9 +751,11 @@ fn asks_for_acceptance(sentence: &str) -> bool {
     static ACCEPTANCE: OnceLock<regex::Regex> = OnceLock::new();
     ACCEPTANCE
         .get_or_init(|| {
-            regex::Regex::new(
+            regex::Regex::new(concat!(
                 r"(?:放念|安心|了承|承知おき|容赦|理解|許し)(?:の(?:ほど)?|を)?(?:ください|下さい|お願い(?:します|いたします|致します))\z",
-            )
+                r"|\A(?:[\s、，,]*(?:以上|引き続き|今後とも|お手数ですが|何卒|どうぞ))*",
+                r"[\s、，,]*(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します)\z",
+            ))
             .expect("constant acceptance request pattern")
         })
         .is_match(sentence)
@@ -763,9 +771,10 @@ fn leaves_reader_request(rest: &str) -> bool {
             Some((sentence, after)) => (sentence, after.trim_start_matches(['！', '？', '!', '?'])),
             None => (remaining, ""),
         };
-        if ends_with_request(sentence.trim_end(), LATER_REQUEST_ENDINGS)
+        let sentence = sentence.trim().trim_end_matches('ね');
+        if ends_with_request(sentence, LATER_REQUEST_ENDINGS)
             && !asks_only_on_condition(sentence)
-            && !asks_for_acceptance(sentence.trim_end())
+            && !asks_for_acceptance(sentence)
             && !request_is_neutralized(after)
         {
             return true;
@@ -810,9 +819,11 @@ fn continues_reported_utterance(rest: &str) -> bool {
         let sender = receipt_sender(separator);
         regex::Regex::new(&format!(
             r"(?x)\A(?:
-                {RECEIPT_PARTICIPANT}[がは]{separator}
+                のこと(?:です|でした|だ)(?:\z|[。！!])
+                | {RECEIPT_PARTICIPANT}[がは]{separator}
                     (?:(?:案内し|報告し|依頼し|伝え|尋ね)(?:ました|た)
-                    | 言(?:いました|った) | [書聞](?:きました|いた))
+                    | 言(?:いました|った) | [書聞](?:きました|いた)
+                    | 書いてい(?:ます|ました|る|た))
                 | (?P<receipt>
                     (?:(?:いう|の){separator})?(?:{sender})?
                     (?P<topic>{RECEIPT_MESSAGE})[がはを]{separator}(?:{sender})?
@@ -864,7 +875,7 @@ fn reports_quoted_request(attribution: &str) -> bool {
         regex::Regex::new(&format!(
             r"(?x)\A
                 (?P<subject>(?:いう|の){separator}
-                    (?:{RECEIPT_PARTICIPANT}からの{separator})?依頼[がはを]{separator}
+                    (?:{RECEIPT_PARTICIPANT}からの{separator})?依頼[がはをも]{separator}
                     (?:{actor})?)
                 (?P<inactive>(?:{WITHDRAWS}|{WITHDRAWN}
                     | (?:し|受け)(?:てい)?{NEGATED_PREDICATE_SUFFIX}
@@ -1217,8 +1228,19 @@ fn next_sentence_about_receipt(ending: &str) -> &str {
         .trim_start()
         .trim_start_matches(['。', '！', '!'])
         .trim_start();
+    let next = next
+        .split_once(SENTENCE_ENDS)
+        .and_then(|(sentence, rest)| {
+            ["に聞きました", "に尋ねました", "に確認しました"]
+                .iter()
+                .any(|suffix| sentence.ends_with(suffix))
+                .then_some(rest.trim_start())
+        })
+        .unwrap_or(next);
     for connective in [
         "ただし",
+        "けれども",
+        "ところが",
         "しかしながら",
         "しかし",
         "ですが",

@@ -2428,6 +2428,71 @@ fn leading_action_keeps_the_qualification_of_a_reported_request() {
 }
 
 #[test]
+fn leading_action_distinguishes_a_sign_off_from_an_action() {
+    for prefix in [
+        "見積書をご確認ください。依頼は取り消します。",
+        "資料をご確認ください。というメールが届きました。",
+        "資料をご確認ください。と担当者が言いました。",
+    ] {
+        for (tail, expected) in [
+            ("よろしくお願いします。", 0),
+            ("引き続きよろしくお願いいたします。", 0),
+            ("お手数ですが、よろしくお願いいたします。", 0),
+            ("今後ともよろしくお願い致します。", 0),
+            ("以上、よろしくお願いいたします。", 0),
+            ("よろしくお願いします！", 0),
+            ("以上、何卒よろしくお願いします。", 0),
+            ("以上、見積書の確認をよろしくお願いします。", 1),
+            ("お手数ですが、資料の確認をお願いします。", 1),
+            ("よろしくお願いします。請求書をご確認ください。", 1),
+        ] {
+            assert_leading_action_count(&format!("{ADDITIONAL_NOTICE}{prefix}{tail}"), expected);
+        }
+    }
+}
+
+#[test]
+fn leading_action_recognizes_another_quotation_after_a_receipt() {
+    let lead = format!(
+        "{ADDITIONAL_NOTICE}資料をご確認ください。というメールが届きました。見積書もご確認ください。"
+    );
+    for (tail, count) in [
+        ("とのことです。", 0),
+        ("と先方は書いています。", 0),
+        ("と先方が書いていました。", 0),
+        ("という依頼も取り消されました。", 0),
+        ("という依頼も取り消します。", 0),
+        ("という依頼も取り消しません。", 1),
+        ("とのことです。別途、納期をお知らせください。", 1),
+        ("", 1),
+    ] {
+        assert_leading_action_count(&format!("{lead}{tail}"), count);
+    }
+}
+
+#[test]
+fn leading_action_keeps_the_unconditional_part_of_a_followup() {
+    let lead = format!("{ADDITIONAL_NOTICE}見積書をご確認ください。依頼は取り消します。");
+    for (tail, count) in [
+        (
+            "代わりに資料をご確認のうえ、不備があればご連絡ください。",
+            1,
+        ),
+        ("締切が近い場合でも、資料は本日中にご確認ください。", 1),
+        ("どちらの場合も見積書はご確認ください。", 1),
+        ("いずれの場合でもご確認ください。", 1),
+        ("問題がある場合はご連絡ください。", 0),
+        ("代わりに資料を確認してくださいね。", 1),
+        ("代わりに資料を確認してほしいです。", 1),
+        ("代わりに資料を確認してもらえると助かります。", 1),
+        ("資料をご確認いただけますでしょうか？", 1),
+        ("資料をご確認いただきました。", 0),
+    ] {
+        assert_leading_action_count(&format!("{lead}{tail}"), count);
+    }
+}
+
+#[test]
 fn leading_action_checks_new_requests_after_a_report() {
     let opening = format!("{ADDITIONAL_NOTICE}資料をご確認ください。というメールが届きました。");
     for (tail, count) in [
@@ -2518,6 +2583,16 @@ fn leading_action_reads_a_receipt_qualification_in_the_next_sentence() {
         ("が届きましたが、元のメールかは未確認です。", 1),
         ("が届きました。ただし元のメールかは未確認です。", 1),
         ("が届きました。しかし、元のメールかは未確認です。", 1),
+        ("が届きました。けれども元のメールかは未確認です。", 1),
+        ("が届きました。ところが元のメールかは未確認です。", 1),
+        (
+            "が届きました。担当に聞きました。ただし元のメールかは未確認です。",
+            1,
+        ),
+        (
+            "が届きました。担当に聞きました。ただし別のメールかは未確認です。",
+            0,
+        ),
         ("が届きました。元のメールかは未確認です。", 1),
         (
             "が届きました。ただし元のメールかは未確認です。代わりに見積書をご確認ください。",
