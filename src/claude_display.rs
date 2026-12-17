@@ -604,13 +604,14 @@ mod tests {
             delta: "確認を行いました。\n\n```text\n".into(),
         };
         assert!(process_batch(&cache, &batch).unwrap().is_empty());
-        #[cfg(windows)]
-        assert!(
-            !fs::read(pending_path(&cache, id).unwrap())
-                .unwrap()
-                .windows(batch.delta.len())
-                .any(|bytes| bytes == batch.delta.as_bytes())
-        );
+        if cfg!(windows) {
+            assert!(
+                !fs::read(pending_path(&cache, id).unwrap())
+                    .unwrap()
+                    .windows(batch.delta.len())
+                    .any(|bytes| bytes == batch.delta.as_bytes())
+            );
+        }
         batch.index = 1;
         batch.delta = "確認を行いました。\n```\n\n".into();
         assert!(process_batch(&cache, &batch).unwrap().is_empty());
