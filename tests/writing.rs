@@ -2428,6 +2428,85 @@ fn leading_action_keeps_the_qualification_of_a_reported_request() {
 }
 
 #[test]
+fn leading_action_distinguishes_sending_information_from_assigning_work() {
+    for tail in [
+        "先日ご案内した料金改定をご理解いただき、よろしくお願いいたします。",
+        "先日ご案内した値上げをご理解いただき、よろしくお願いいたします。",
+        "共有した運用の見直しをご理解いただき、よろしくお願いします。",
+        "送付した休業のお知らせをご理解いただき、よろしくお願いします。",
+        "お送りした値上げのお知らせをご理解いただき、よろしくお願いします。",
+        "弊社からのお願いをご理解いただき、ご協力をお願いします。",
+        "添付した交通規制の通知をご理解いただき、よろしくお願いします。",
+    ] {
+        check_followup_actions(&[(tail, 0)]);
+    }
+    for tail in [
+        "共有した運用の手順をご理解いただき、よろしくお願いします。",
+        "送付した休業のお知らせをお読みのうえ、ご協力をお願いします。",
+        "休業をご理解いただき、申込書の提出にご協力をお願いします。",
+        "添付した交通規制の通知をお読みの上、不明点はご連絡ください。",
+    ] {
+        check_followup_actions(&[(tail, 1)]);
+    }
+}
+
+#[test]
+fn leading_action_checks_the_recipient_before_interpreting_emphasis() {
+    for (subject, verb, closing) in [
+        ("いただいたご意見", "読み", "ご協力"),
+        ("皆様のご意見", "読み", "ご協力"),
+        ("お寄せいただいた声", "読んで", "ご支援"),
+        ("送ってくれた資料", "読み", "ご協力"),
+        ("提出された報告書", "読み", "ご協力"),
+        ("ご提出の書類", "読み", "ご協力"),
+        ("利用者から受け取った資料", "読み", "ご支援"),
+    ] {
+        let promise = format!("{subject}は必ず{verb}、今後とも{closing}をお願いします。");
+        let report = format!("{subject}を{verb}、今後とも{closing}をお願いします。");
+        let request = format!("{subject}を各自で{verb}、今後とも{closing}をお願いします。");
+        check_followup_actions(&[(&promise, 0), (&report, 0), (&request, 1)]);
+    }
+    check_followup_actions(&[
+        (
+            "皆様は頂いた資料を必ず読み、今後ともご協力をお願いします。",
+            1,
+        ),
+        ("資料は必ず読み、今後ともご協力をお願いします。", 1),
+        ("資料は、必ず読み、今後ともご協力をお願いします。", 1),
+        (
+            "当社から届いた資料は必ず読み、今後ともご協力をお願いします。",
+            1,
+        ),
+        (
+            "提出された報告書をお読みいただき、引き続きよろしくお願いします。",
+            1,
+        ),
+        ("頂いた声は必ず読み、別紙に署名してください。", 1),
+    ]);
+}
+
+#[test]
+fn leading_action_preserves_the_topic_of_reading() {
+    for (item, expected) in [
+        ("はがき", 0),
+        ("お送りしたはがき", 1),
+        ("いただいたはがき", 0),
+        ("お便りはがき", 0),
+        ("ご回答の内容", 0),
+        ("回答内容", 0),
+        ("ご意見の内容", 0),
+        ("規約の内容", 1),
+        ("共有した回答内容", 1),
+        ("ご提出の書類", 0),
+        ("弊社が提出した書類", 1),
+        ("弊社でも送付した資料", 0),
+    ] {
+        let text = format!("{item}を読み、今後ともご協力をお願いします。");
+        check_followup_actions(&[(&text, expected)]);
+    }
+}
+
+#[test]
 fn leading_action_requires_a_reader_step_before_a_general_sign_off() {
     for object in [
         "アンケートの回答",

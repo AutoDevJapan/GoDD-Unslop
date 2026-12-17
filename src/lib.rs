@@ -758,6 +758,13 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     !has_reader_step(&sentence[..found.start()], false)
 }
 
+// A receipt can name either a place of custody or the direction of a transfer.
+const ITEM_RECEIPT: &str = concat!(
+    r"(?:届いた|受け?取った|受けとった|預かった|受け付けた|",
+    r"(?:受領|受付|受信|受理)(?:した|している))",
+);
+const WRITER: &str = r"(?:弊社|当社|私(?:たち)?|こちら)";
+
 /// Keep required work before an optional contact or a polite closing.
 fn has_reader_step(lead: &str, general_closing: bool) -> bool {
     static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
@@ -792,9 +799,8 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
     });
     static RECEIVED: OnceLock<regex::Regex> = OnceLock::new();
     let received = RECEIVED.get_or_init(|| {
-        regex::Regex::new(concat!(
-            r"(?:届いた|受け?取った|受けとった|残る|残った|預かった|受け付けた|",
-            r"(?:受領|保管|到着|受付|受信|受理)(?:した|している))\z",
+        regex::Regex::new(&format!(
+            r"(?:{ITEM_RECEIPT}|残る|残った|(?:保管|到着)(?:した|している))\z"
         ))
         .expect("verb describing custody of an item")
     });
@@ -877,25 +883,23 @@ fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
         return (bare_reading && !general_closing).then_some(Cow::Borrowed(clause));
     };
     let object = &context[..particle.start()];
-    let source = reading_source(object);
-    let supplied = source.as_ref().and_then(|c| c.name("supplied"));
+    let (source, start) = reading_source(object);
     if bare_reading {
-        // 読み can describe what the writer did. An explicit request such
-        // as お読みいただき never enters this branch. A sign-off does not
-        // supply the missing actor or turn a report into an instruction.
-        let mandatory = object.starts_with("必ず") || context[particle.end()..].starts_with("必ず");
-        let received = source.is_some_and(|c| c.name("received").is_some());
-        let implied = !general_closing || supplied.is_some() || asks_to_study(object, false);
-        if !mandatory && (received || !implied) {
+        // 必ず strengthens a promise as well as an instruction. Resolve the
+        // reader first; explicit requests such as お読みいただき are not bare.
+        if source == ReadingSource::Received || writer_is_topic(object) {
             return None;
         }
-    } else if !asks_to_study(object, supplied.is_some()) {
+        if general_closing && source == ReadingSource::Unstated {
+            let emphasis =
+                object.starts_with("必ず") || context[particle.end()..].starts_with("必ず");
+            if !(emphasis && particle.as_str() == "を" || names_reading_task(object)) {
+                return None;
+            }
+        }
+    } else if !asks_to_study(object, source) {
         return None;
     }
-    // 先方が配布した modifies the item, not the act of reading it.
-    let start = supplied
-        .filter(|m| m.as_str().ends_with("した"))
-        .map_or(0, |m| m.end());
     // A topic bound to the predicate acts as an object for the actor check.
     // In 先方の各部署も確認 the topic still names the actor.
     let mut bound = Cow::Borrowed(&clause[start..]);
@@ -930,35 +934,92 @@ fn addresses_readers(context: &str) -> bool {
     READERS
         .get_or_init(|| {
             regex::Regex::new(
-                r"(?:\A|の|を)(?:皆(?:様|さま|さん)[はもで]|各自[はもで]|あなた[はも])",
+                r"(?:\A|の|を)(?:皆(?:様|さま|さん)[はもで]|各自[はもで]|あなた[はも])|(?:いただいた|頂いた)方[はも]",
             )
             .expect("explicit reader of a document")
         })
         .is_match(context)
 }
 
-/// The nearest modifier determines the direction of delivery. An intervening
-/// object or addressee (回答いただいた方も…) ends the earlier modifier's scope.
-fn reading_source(object: &str) -> Option<regex::Captures<'_>> {
-    static SOURCE: OnceLock<regex::Regex> = OnceLock::new();
-    SOURCE
+/// 弊社は marks the topic of the sentence. With 弊社が配布した資料,
+/// the company may instead be the subject of the relative clause.
+fn writer_is_topic(object: &str) -> bool {
+    static TOPIC: OnceLock<regex::Regex> = OnceLock::new();
+    TOPIC
         .get_or_init(|| {
-            regex::Regex::new(concat!(
-                r"(?P<received>いただいた|頂いた|くださった|寄せられた|から届いた|",
-                r"(?:皆(?:様|さま|さん)|お客様)の|(?:様|さま|さん)(?:から|より))|",
-                r"(?P<supplied>(?:添付|同封|配布|記載|掲載)(?:した|された|の)|",
-                r"(?:お送り|ご案内|送付|共有)した|(?:こちら|当社|弊社|私(?:たち)?)からの|別添の|下記の)|",
-                r"を|(?:方|者|様|さま|さん)[はもが]",
-            ))
-            .expect("source of reading material or change of topic")
+            regex::Regex::new(&format!(r"\A{WRITER}(?:でも|[はも])")).expect("writer as topic")
         })
-        .captures_iter(object)
-        .last()
+        .is_match(object)
 }
 
-/// An optional question or a sign-off says nothing about what to study.
-/// Use the object of 理解, including how the writer introduced it.
-fn asks_to_study(object: &str, supplied: bool) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadingSource {
+    Unstated,
+    Received,
+    Sent,
+    Attachment,
+}
+
+/// Return the direction of transfer and the end of any relative clause
+/// naming the sender. A new object or addressee resets the earlier source.
+fn reading_source(object: &str) -> (ReadingSource, usize) {
+    use ReadingSource::*;
+    static SOURCE: OnceLock<regex::Regex> = OnceLock::new();
+    let markers = SOURCE.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"(?x)
+            (?P<received>
+                いただいた | 頂いた | くださった | [てで]くれた | 寄せられた | から{ITEM_RECEIPT}
+                | (?:提出|投稿|返送)された | ご(?:提出|投稿|返送)の | (?:様|さま|さん)(?:から|より)
+            )
+            | (?P<owner>(?:皆(?:様|さま|さん)|お客様)の)
+            | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の|下記の)
+            | (?P<sent>
+                配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
+                | {WRITER}から(?:の|{ITEM_RECEIPT})
+            )
+            | を | (?:方|者|様|さま|さん)[はもが]"
+        ))
+        .expect("source of reading material or change of topic")
+    });
+    let mut source = (Unstated, 0);
+    for m in markers.captures_iter(object) {
+        let marker = m.get(0).expect("whole source marker");
+        let role = if m.name("attachment").is_some() {
+            Attachment
+        } else if m.name("sent").is_some() {
+            Sent
+        } else if m.name("received").is_some() {
+            Received
+        } else if m.name("owner").is_some() {
+            // In 共有したお客様の声 the customer supplied the opinion.
+            // The writer still shared it with the reader.
+            if source.0 != Unstated {
+                continue;
+            }
+            Received
+        } else {
+            Unstated
+        };
+        let start = if matches!(role, Attachment | Sent) && marker.as_str().ends_with("した") {
+            marker.end()
+        } else {
+            0
+        };
+        source = (role, start);
+    }
+    source
+}
+
+/// 内容 describes the preceding item; it does not itself assign a task.
+fn names_reading_task(object: &str) -> bool {
+    let item = object.strip_suffix("内容").unwrap_or(object);
+    named_material(item.strip_suffix('の').unwrap_or(item))
+}
+
+/// A sender can announce an event as easily as a document. Only a
+/// concrete reference (e.g. an attachment) establishes material by itself.
+fn asks_to_study(object: &str, source: ReadingSource) -> bool {
     let object = object.strip_suffix("の両方").unwrap_or(object);
     // The sender can refer to a fact about the attachment instead of
     // asking the recipient to study the attachment itself.
@@ -969,10 +1030,17 @@ fn asks_to_study(object: &str, supplied: bool) -> bool {
         return false;
     }
 
-    // A reference to supplied material can introduce an unknown title.
-    if supplied {
-        return true;
+    // In a notice about an event, understanding concerns the event.
+    // An explicit request to read the notice uses the reading branch.
+    if let Some((topic, "通知" | "お知らせ" | "ご案内")) = object.rsplit_once('の') {
+        return named_material(topic);
     }
+
+    // A reference to supplied material can introduce an unknown title.
+    source == ReadingSource::Attachment || named_material(object)
+}
+
+fn named_material(object: &str) -> bool {
     // For a bare noun, accept conventional instructional heads.
     static INSTRUCTION: OnceLock<regex::Regex> = OnceLock::new();
     INSTRUCTION.get_or_init(|| {
@@ -980,7 +1048,7 @@ fn asks_to_study(object: &str, supplied: bool) -> bool {
             r"(?:書|誌|\p{Han}{2}図|資料|書類|別紙|内容|案内|説明|仕様|手順|手引き|方法|\p{Han}[ぁ-ん&&[^の]]+方|",
             r"手続き?(?:の流れ)?|心得|注意|(?:変更|注意)点|規[約則定程]|約款|条[件項文]|",
             r"事項|[方指]針|要[項件領綱]|リスト|ガイド(?:ライン)?|マニュアル|ルール|ポリシー|",
-            r"はがき|書き|ブック|ページ|よくあるご?質問|FAQ)\z",
+            r"(?:申込|応募|記入)用?はがき|書き|ブック|ページ|よくあるご?質問|FAQ)\z",
         ))
         .expect("material supplied or instructions to follow")
     })
@@ -1004,7 +1072,7 @@ fn is_sign_off(sentence: &str) -> bool {
     static COURTESY: OnceLock<regex::Regex> = OnceLock::new();
     let closing = CLOSING.get_or_init(|| {
         regex::Regex::new(
-            r"(?:今後と?も|これからも|引き続き)?(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します|申し上げます)\z",
+            r"(?:(?:今後と?も|これからも|引き続き)?(?:よろしく|宜しく)|[、，,]\s*ご協力を?)\s*お願い(?:します|いたします|致します|申し上げます)\z",
         )
         .expect("closing salutation")
     });
@@ -1051,6 +1119,7 @@ fn is_sign_off(sentence: &str) -> bool {
         .all(|phrase| {
             let verb = phrase.strip_suffix("いただき").unwrap_or(phrase);
             acknowledgment(phrase).is_some()
+                || phrase.ends_with("ありがとうございました")
                 || verb.ends_with("読み")
                 || verb.ends_with("読んで")
                 || courtesy.is_match(phrase)
@@ -1092,8 +1161,10 @@ fn leaves_reader_request(rest: &str) -> bool {
     // Keep a pause after the topic from separating it from its predicate.
     static PAUSE: OnceLock<regex::Regex> = OnceLock::new();
     let pause = PAUSE.get_or_init(|| {
-        regex::Regex::new(r"([をはも])[、，,]\s*([^、，,をはもが]*?ご?(?:理解|承知|了承))")
-            .expect("pause before acknowledgment")
+        regex::Regex::new(
+            r"([をはも])[、，,]\s*([^、，,をはもが]*?(?:ご?(?:理解|承知|了承)|読(?:み|んで)))",
+        )
+        .expect("pause before acknowledgment or reading")
     });
     let mut remaining = rest;
     while !remaining.is_empty() {
