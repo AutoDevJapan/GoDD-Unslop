@@ -1069,14 +1069,6 @@ fn referenced_text(item: &str) -> bool {
 /// concrete reference (e.g. an attachment) establishes material by itself.
 fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     let object = object.strip_suffix("の両方").unwrap_or(object);
-    // The sender can refer to a fact about the attachment instead of
-    // asking the recipient to study the attachment itself.
-    if ["こと", "旨", "の変更", "の改定", "の差し替え"]
-        .iter()
-        .any(|end| object.ends_with(end))
-    {
-        return false;
-    }
 
     // A supplied document and a location both identify the text to read.
     // Keep the topic between that reference and the title in either case.
@@ -1086,8 +1078,8 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         }
         ReadingSource::Unstated | ReadingSource::Received => None,
     };
-    let subject = reference.unwrap_or(object);
-    let material = |item: &str| is_material_reference(item, reference.is_some());
+    let mut subject = reference.unwrap_or(object);
+    let mut direct_attachment = matches!(source, ReadingSource::Attachment(_));
     // Read the subject before the whole modifier to distinguish
     // 手順についてのお知らせ from 休業に伴うお知らせ.
     static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
@@ -1100,25 +1092,37 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     if let Some(title) = notice.find(subject) {
         let topic = &subject[..title.start()];
         if !topic.is_empty() {
-            return material(topic);
-        }
-        if reference.is_some() {
+            subject = topic;
+            direct_attachment = false;
+        } else if reference.is_some() {
             return true;
         }
     }
 
-    if material(subject) {
-        return true;
-    }
-
-    // 添付の can introduce an unfamiliar title. In 辞表の提出 the
-    // document qualifies the event, so the attachment cannot decide it.
-    if !matches!(source, ReadingSource::Attachment(_)) {
+    // Test only the final event: 規約の改定 differs from 規約の改定箇所.
+    // A clause ending in 旨 reports a fact, whereas 趣旨 is a noun.
+    static EVENT: OnceLock<regex::Regex> = OnceLock::new();
+    let event = EVENT.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?:こと|[ぁ-ん]旨|延期|(?:\A|の)(?:変更|改定|改正|施行|差し替え|更新|取り下げ|",
+            r"再?提出|受理|受領|受け取り|送付|返送|配布|回収|破棄|",
+            r"公開|公表|発表|発売|実施|締結))\z",
+        ))
+        .expect("event concerning the material")
+    });
+    if event.is_match(subject) {
         return false;
     }
-    if let Some((item, head)) = subject.rsplit_once('の')
-        && (material(item) || matches!(head, "提出" | "受理"))
-    {
+    if is_material_reference(subject, reference.is_some()) {
+        return true;
+    }
+    // A supplied document can be followed by a field or section. An
+    // attachment can also point directly to an unfamiliar title.
+    let document_part = reference.is_some()
+        && subject
+            .split('の')
+            .any(|part| is_material_reference(part, true));
+    if !direct_attachment && !document_part {
         return false;
     }
     // A person, department or rejected 表 compound is not a title.

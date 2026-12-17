@@ -2609,6 +2609,32 @@ fn leading_action_keeps_the_event_outside_the_document_title() {
 }
 
 #[test]
+fn leading_action_checks_the_requested_part_of_a_document() {
+    let end = "をご理解のうえ、不明点はご連絡ください。";
+    for source in ["添付の", "同封の", "下記の", "送付した"] {
+        for (item, field, event) in [
+            ("見積書", "金額", "提出"),
+            ("資料", "要点", "配布"),
+            ("資料", "趣旨", "回収"),
+            ("規約", "改定箇所", "改定"),
+            ("報告書", "第2章の結論", "公表"),
+        ] {
+            let title = format!("{source}{item}");
+            check_followup_actions(&[
+                (&format!("{title}の{field}{end}"), 1),
+                (&format!("{title}の{event}{end}"), 0),
+                (&format!("{title}の{event}方法{end}"), 1),
+                (&format!("{title}の{field}の変更{end}"), 0),
+            ]);
+        }
+        check_followup_actions(&[
+            (&format!("{source}資料A-3の発売延期{end}"), 0),
+            (&format!("{source}資料A-3の延期後の日程{end}"), 1),
+        ]);
+    }
+}
+
+#[test]
 fn leading_action_uses_the_referenced_noun_for_short_table_names() {
     let end = "をご理解のうえ、不明点はご連絡ください。";
     for source in ["下記の", "上記の", "送付した", "添付の"] {
