@@ -2560,6 +2560,39 @@ fn leading_action_checks_the_recipient_of_the_material() {
 }
 
 #[test]
+fn leading_action_distinguishes_the_addressee_from_someone_else() {
+    let end = "資料を読み、今後ともご協力をお願いします。";
+    for (reader, other) in [
+        ("みなさんが受け取った", "みなさんから受け取った"),
+        ("お客様が受け取った", "取引先のお客様が受け取った"),
+        ("お客さまのご自宅に届いた", "先方のご自宅に届いた"),
+        ("ご自宅に届いた", "自宅に届いた"),
+    ] {
+        check_followup_actions(&[
+            (&format!("{reader}{end}"), 1),
+            (&format!("{other}{end}"), 0),
+        ]);
+    }
+}
+
+#[test]
+fn leading_action_distinguishes_tables_and_documents_from_surfaces() {
+    for source in ["下記の", "上記の", "送付した"] {
+        let end = "をご理解のうえ、不明点はご連絡ください。";
+        for (item, expected) in [
+            ("地表", 0),
+            ("裏表", 0),
+            ("辞表", 1),
+            ("辞表の提出", 0),
+            ("図表", 1),
+            ("図表の公表", 0),
+        ] {
+            check_followup_actions(&[(&format!("{source}{item}{end}"), expected)]);
+        }
+    }
+}
+
+#[test]
 fn leading_action_keeps_document_names_before_identifiers() {
     let end = "をご理解のうえ、不明点はご連絡ください。";
     for id in ["QT-42", "「G7」"] {

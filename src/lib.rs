@@ -929,13 +929,17 @@ fn object_particle(context: &str) -> Option<regex::Match<'_>> {
     (!object.is_empty() && !object.ends_with(['と', 'を', 'が', 'は', 'に'])).then_some(particle)
 }
 
+const GROUP_ADDRESS: &str = r"(?:皆|みな)(?:様|さま|さん)";
+const CUSTOMER_ADDRESS: &str = r"お客(?:様|さま)";
+
 fn addresses_readers(context: &str) -> bool {
     static READERS: OnceLock<regex::Regex> = OnceLock::new();
     READERS
         .get_or_init(|| {
-            regex::Regex::new(
-                r"(?:\A|の|を)(?:皆(?:様|さま|さん)[はもで]|各自[はもで]|あなた[はも])|(?:いただいた|頂いた)方[はも]",
-            )
+            regex::Regex::new(&format!(
+                r"(?x)(?:\A|の|を)(?:{GROUP_ADDRESS}[はもで]|各自[はもで]|あなた[はも])
+                    | (?:\A|を){CUSTOMER_ADDRESS}[はも] | (?:いただいた|頂いた)方[はも]",
+            ))
             .expect("explicit reader of a document")
         })
         .is_match(context)
@@ -972,14 +976,15 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
             (?P<sent>
                 配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
                 | {WRITER}から(?:の|{ITEM_RECEIPT})
-                | (?:皆(?:様|さま|さん)|各自|あなた)(?:が{ITEM_RECEIPT}|(?:のお?手元)?に届いた)
-                | (?P<implicit>お手元に届いた)
+                | (?:{GROUP_ADDRESS}|各自|あなた|(?P<customer>{CUSTOMER_ADDRESS}))
+                  (?:が{ITEM_RECEIPT}|(?:の(?:お?手元|ご?自宅))?に届いた)
+                | (?P<implicit>(?:お手元|ご自宅)に届いた)
             )
             | (?P<received>
                 いただいた | 頂いた | くださった | [てで]くれた | 寄せられた | {ITEM_RECEIPT}
                 | (?:提出|投稿|返送)された | ご(?:提出|投稿|返送)の | (?:様|さま|さん)(?:から|より)
             )
-            | (?P<owner>(?:皆(?:様|さま|さん)|お客様)の)
+            | (?P<owner>(?:{GROUP_ADDRESS}|{CUSTOMER_ADDRESS})の)
             | (?P<place>(?:[上下前後][記述]|以[上下])の)
             | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の)
             | を | (?:方|者|様|さま|さん)[はもが]"
@@ -1009,8 +1014,10 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
         }
         let role = if m.name("attachment").is_some() {
             Attachment(subject)
-        } else if m.name("implicit").is_some() && prefix.ends_with('の') {
-            // An explicit holder (先方のお手元) overrides the implied addressee.
+        } else if prefix.ends_with('の')
+            && (m.name("implicit").is_some() || m.name("customer").is_some())
+        {
+            // 先方のご自宅 and 取引先のお客様 refer to someone else.
             Received
         } else if m.name("sent").is_some() {
             Sent(subject)
@@ -1046,11 +1053,15 @@ fn names_reading_task(object: &str) -> bool {
 /// Both a location and a transfer can identify a table or list.
 fn referenced_text(item: &str) -> bool {
     let head = item.rsplit('の').next().unwrap_or_default();
-    head == "記載"
-        || head.ends_with("一覧")
+    // 辞表 names a document. In a short compound the final 表 alone
+    // gives no evidence of a table (地表 and 裏表 are examples).
+    matches!(
+        head,
+        "記載" | "辞表" | "表" | "付表" | "別表" | "図表" | "年表"
+    ) || head.ends_with("一覧")
         || head
             .strip_suffix('表')
-            .is_some_and(|name| !name.ends_with(['発', '公', '代']))
+            .is_some_and(|name| name.chars().count() >= 2 && !name.ends_with(['発', '公', '代']))
 }
 
 /// A sender can announce an event as easily as a document. Only a
@@ -1096,7 +1107,7 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     }
 
     // A reference to supplied material can introduce an unknown title.
-    matches!(source, ReadingSource::Attachment(_)) || material(object)
+    matches!(source, ReadingSource::Attachment(_)) || material(subject)
 }
 
 fn is_material_reference(item: &str, referenced: bool) -> bool {
