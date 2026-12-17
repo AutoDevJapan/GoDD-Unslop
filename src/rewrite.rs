@@ -1702,30 +1702,17 @@ fn refers_to_post(lead: &str) -> bool {
     true
 }
 
-/// 「先方は表も見る」 describes the reader's action. In 「先方が作った表は見ると長い」,
-/// 先方 is the subject of 作った and the table remains the target of 分けないで.
-fn describes_material_use(before: &str, tail: &str) -> bool {
-    let Some(reason) = tail.strip_prefix(['は', 'も']) else {
-        return false;
-    };
-    // Match the inflection at the end of the reason. This lets adverbs vary
-    // and keeps a conditional such as 読むと長い from ending at 読む.
-    const ACTION: &str = concat!(
-        r"(?:[うくぐつぬぶむる]|[^で]す|[\p{Han}っいてしきけげせめれべ]た|[んい]だ|",
-        r"[^く]ない|たい|ません|[欲ほ]しい)",
-    );
-    static REASON_PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?:{ACTION}|必要な?)(?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
-        ))
-        .expect("predicate in a reason for a post layout")
-    });
-    if !REASON_PREDICATE.is_match(reason) {
-        return false;
-    }
+// Both predicates and relative clauses can contain a finite verb. A plan
+// or inference can follow it before a copula (見る予定なので) or の (見る予定の表).
+const MATERIAL_VERB_END: &str = concat!(
+    r"(?:[うぐつぬぶむる]|\p{Han}く|[^で]す|[\p{Han}っいてしきけげせめれべ]た|[んい]だ|",
+    r"[^く]ない|たい|ません|[欲ほ]しい)",
+);
+const NOMINAL_SUFFIX: &str = r"(?:\p{Han}+\p{Hiragana}*|\p{Hiragana}+)";
 
-    // An empty modifier means the noun follows immediately. Require a
-    // phrase boundary to avoid taking kana in もらった or はがき for particles.
+/// Find a subject outside the modifier of the material. A setting can
+/// precede a subject (会場では係員が), but cannot act as one itself.
+fn has_material_reader(before: &str, tail: &str) -> bool {
     const NOUN_BOUNDARY: &str = r"(?:\z|[^\p{Hiragana}]|[こそあど]の|ための)";
     static NOUN_START: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(r"\A{NOUN_BOUNDARY}")).expect("start of a noun phrase")
@@ -1735,35 +1722,89 @@ fn describes_material_use(before: &str, tail: &str) -> bool {
     });
     static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?:{ACTION}|[\p{{Han}}ァ-ヿ]な|(?:し|き|やす|にく)い){NOUN_BOUNDARY}|(?:中|済み)の"
+            r"(?:{MATERIAL_VERB_END}(?:{NOMINAL_SUFFIX}の)?|[\p{{Han}}ァ-ヿ]な|(?:し|き|やす|にく)い){NOUN_BOUNDARY}|(?:中|済み)の"
         ))
         .expect("a predicate modifying an attachment")
     });
+    static SETTING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:[でに]|から|まで|とき|場合|(?:[たる]|[\p{Han}ァ-ヿ]{2})[時中前後上際])\z")
+            .expect("adverbial topic")
+    });
     static TIME: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A(?:[今本明昨]日|今夜|(?:今|来|先|翌|再来|毎)[週月年])\z")
+        Regex::new(r"\A(?:(?:[今本明昨翌毎当来先]|再来)[日朝夜晩週月年]|\p{Nd}+[年月日時分]|[月火水木金土日]曜日?)\z")
             .expect("time topic")
     });
-    // Resolve the outer subject first. In 「先方がいつも使う表」 the が
-    // belongs to 使う. A separate topic can precede the whole clause,
-    // as in 「先方はもらった表も見る」.
+    // A calendar topic may omit the reader in 今日は資料も読む, whereas
+    // 明朝は画像も届く has no indication of reading or intent.
+    static IMPLIED_READER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\Aも.*(?:読[むみんま]|見[るたてま]|たい|[欲ほ]しい)").expect("implicit reader")
+    });
+    let mut start = 0;
+    let mut in_modifier = false;
     for (at, marker) in before.match_indices(['は', 'が', 'も']) {
-        let subject = &before[..at];
+        let subject = &before[start..at];
         if subject.is_empty() {
             continue;
         }
         let modifier = &before[at + marker.len()..];
-        let relative = RELATIVE.is_match(modifier);
-        if relative && marker != "は" {
-            return false;
+        if marker != "が" && (SETTING.is_match(subject) || TIME.is_match(subject)) {
+            // Close the modifier of a setting before looking for the reader:
+            // in 学生が使う端末では講師が, the reader is 講師.
+            start = at + marker.len();
+            in_modifier = false;
+            if modifier.is_empty() {
+                return TIME.is_match(subject) && IMPLIED_READER.is_match(tail);
+            }
+            continue;
         }
-        // 先方は can introduce ひらがなの表. For も require a boundary
-        // on the right, since a script change also occurs inside 手もと.
-        let follows_subject = marker != "も" && SUBJECT_END.is_match(subject);
-        if relative || follows_subject || NOUN_START.is_match(modifier) {
-            return tail.starts_with('も') || !TIME.is_match(subject);
+        if in_modifier {
+            continue;
+        }
+        // In 先方が作った表 the subject belongs to 作った. In 先方は
+        // もらった表も見る, は introduces the subject of the main predicate.
+        if RELATIVE.is_match(modifier) {
+            if marker == "は" {
+                return true;
+            }
+            in_modifier = true;
+            continue;
+        }
+        // Require a boundary on the right of も to exclude 手もと.
+        if (marker != "も" && SUBJECT_END.is_match(subject)) || NOUN_START.is_match(modifier) {
+            return true;
         }
     }
     false
+}
+
+/// A material topic keeps the split unless the reason makes it an object
+/// of someone's action. A verb ending alone is compatible with both roles.
+fn describes_material_use(before: &str, tail: &str) -> bool {
+    let Some(reason) = tail.strip_prefix(['は', 'も']) else {
+        return false;
+    };
+    static PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
+        // A change in degree, state or voice is compatible with a material
+        // subject. Check it at the end so 読みやすいように加工する still
+        // describes the editor's action.
+        let state = concat!(
+            r"(?:[くに]な(?:る|った)|[す過]ぎ[るた]|され(?:る|た|ない)|",
+            r"\A\p{Han}+れてい[るた]|(?:やす|にく)い)",
+        );
+        let modal = format!(r"(?:{NOMINAL_SUFFIX}(?:な|です|の)|らしい)?");
+        Regex::new(&format!(
+            r"(?:(?P<state>{state})|{MATERIAL_VERB_END}|必要な?){modal}(?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
+        ))
+        .expect("predicate in a reason for a post layout")
+    });
+    static OTHER_SUBJECT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{Han}ァ-ヿ]が").expect("subject after the material"));
+    let Some(predicate) = PREDICATE.captures(reason) else {
+        return false;
+    };
+    predicate.name("state").is_none()
+        && !OTHER_SUBJECT.is_match(reason)
+        && has_material_reader(before, tail)
 }
 
 fn layout_object(before: &str, noun: &str, after: &str) -> bool {

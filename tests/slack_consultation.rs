@@ -1110,6 +1110,29 @@ fn a_reason_can_describe_the_reader_or_the_material_to_keep_together() {
         ("ハードリンクは一つなので", true),
         ("フロントエンドリンクは一つなので", true),
         ("スポーツドリンクは不要なので", false),
+        // A setting can be followed by an independent subject.
+        ("Slackでは表は崩れるので", true),
+        ("先方の環境ではCSVも文字化けするので", true),
+        ("単色の投影機では図もかすれるので", true),
+        ("単色の投影機では案内係が図も映すので", false),
+        ("学生が使う端末では図もつぶれるので", true),
+        ("学生が使う端末では講師が図も描くので", false),
+        ("選考中はリストも変わるので", true),
+        ("選考中は審査員がリストも目で追うので", false),
+        ("先月は資料も必要なので", true),
+        ("店長の手元では表も読めないので", true),
+        ("店長は手元の表も読む方針なので", false),
+        // The same action can modify the material or describe a reader.
+        ("現地の人が修正する予定の資料も保管するので", true),
+        ("現地の人は資料も修正する予定なので", false),
+        ("社員が巡回中に見るつもりの表は配るので", true),
+        ("巡回中は社員が表も見るつもりなので", false),
+        ("社員が巡回中に作った表も見るつもりなので", true),
+        ("先方は表も見るつもりなので", false),
+        ("受け手は表も読みにくいそうなので", true),
+        ("受け手は表も読むそうなので", false),
+        ("記者は画像も白くなったので", true),
+        ("記者は画像も白くしたので", false),
     ] {
         let situation =
             format!("親投稿とスレッド返信に分けてください。{reason}、分けないでください。");
