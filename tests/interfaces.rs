@@ -476,6 +476,19 @@ fn cli_uses_real_exit_codes_and_rejects_non_utf8() {
     assert!(parsed["metrics"]["visible_characters"].as_u64().unwrap() > 0);
 }
 
+#[test]
+fn cli_analyze_treats_a_leading_link_as_the_opening() {
+    let text = concat!(
+        "[申込フォームを送信してください。](https://example.test/form)\n\n",
+        "先ほどの案内に、もう一つ対応がありました。",
+        "作業時間内にサンプルの動作を確認してください。",
+    );
+    let output = cli(&["analyze", "-", "--json", "--strict"], text.as_bytes());
+    let analysis: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(analysis["findings"], json!([]));
+    assert_eq!(output.status.code(), Some(0));
+}
+
 fn guide_example_json(args: &[&str]) -> Value {
     let output = cli(args, &[]);
     assert_eq!(
