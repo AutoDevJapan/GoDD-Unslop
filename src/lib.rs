@@ -12,7 +12,7 @@ pub use format::format_prose;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ops::Range, sync::OnceLock};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, sync::OnceLock};
 
 pub const MAX_TEXT_BYTES: usize = 128 * 1024;
 pub const MAX_FORMAT_BYTES: usize = format::MAX_FORMAT_BYTES;
@@ -755,22 +755,13 @@ fn asks_only_on_condition(sentence: &str) -> bool {
     else {
         return false;
     };
-    !has_reader_step(&sentence[..found.start()])
+    !has_reader_step(&sentence[..found.start()], false)
 }
 
 /// Keep required work before an optional contact or a polite closing.
-fn has_reader_step(lead: &str) -> bool {
-    static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
+fn has_reader_step(lead: &str, continuing_support: bool) -> bool {
     static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
     static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
-    let step = READER_STEP.get_or_init(|| {
-        regex::Regex::new(concat!(
-            r"読(?:み|んで)ご?\z|[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い|かめ|けて|せて|べて?)?",
-            r"(?:(?:いただき|くださり|もらい)|(?:の|た|いただいた|くださった|もらった)(?:うえ|上)(?:で)?)",
-            r"(?:ご?[\p{Han}ァ-ヿ]+(?:な点)?(?:が|は|などが)?)?\z",
-        ))
-        .expect("reader action before a condition")
-    });
     let other_actor = OTHER_ACTOR.get_or_init(|| {
         regex::Regex::new(concat!(
             r"(?:先方|相手|弊社|当社|私(?:たち)?|担当者?|上司|同僚)",
@@ -808,9 +799,10 @@ fn has_reader_step(lead: &str) -> bool {
         .expect("verb describing custody of an item")
     });
     lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
-        if !step.is_match(clause) || courtesy_acknowledgment(clause) {
+        let Some(bound) = reader_clause(clause, continuing_support) else {
             return false;
-        }
+        };
+        let clause = bound.as_ref();
         let Some(object) = relative_object.captures_iter(clause).last() else {
             return !other_actor.is_match(clause);
         };
@@ -833,9 +825,78 @@ fn has_reader_step(lead: &str) -> bool {
     })
 }
 
-/// Keep a specific object (利用規約を) or direction (騒音に), but do not
-/// turn a request for understanding about a delay into an action item.
-fn courtesy_acknowledgment(clause: &str) -> bool {
+/// Keep a concrete request before a courtesy, excluding a trailing
+/// condition such as 不明点があれば even when there is no comma.
+fn reader_clause(clause: &str, continuing_support: bool) -> Option<Cow<'_, str>> {
+    static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
+    let step = READER_STEP.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(読(?:み|んで)ご?\z|(?:読んで|[ごお]?[\p{Han}ァ-ヿ]+(?:して?|み|き|け|い|かめ|けて|せて|べて?)?)",
+            r"(?:(?:いただき|くださり|もらい)|(?:の|た|いただいた|くださった|もらった)(?:うえ|上)(?:で)?))",
+            r"(?:ご?[\p{Han}ァ-ヿ]+(?:な点)?(?:が|は|などが)?)?\z",
+        ))
+        .expect("reader action before a condition")
+    });
+    let action = step.captures(clause)?.get(1)?;
+    // 先日は dates the action, while 先日の資料 dates only the document.
+    if continuing_support
+        && (clause.ends_with("いただき") || clause.ends_with("くださり"))
+        && ["先日", "昨日", "前回", "先週"].iter().any(|past| {
+            clause
+                .strip_prefix(past)
+                .is_some_and(|s| s.starts_with(['は', 'も']))
+        })
+    {
+        return None;
+    }
+    let bare_reading = continuing_support && matches!(action.as_str(), "読み" | "読んで");
+    let context = if bare_reading {
+        // In a sign-off the writer may be reading feedback from the recipient.
+        &clause[..action.start()]
+    } else if let Some(found) = acknowledgment(&clause[..action.end()]) {
+        let object = &clause[..found.start()];
+        if found.as_str().contains("配慮") {
+            return object
+                .ends_with(['を', 'に', 'へ'])
+                .then_some(Cow::Borrowed(clause));
+        }
+        if object.ends_with("読んで") || object.ends_with("読み") {
+            return Some(Cow::Borrowed(clause));
+        }
+        object
+    } else {
+        return Some(Cow::Borrowed(clause));
+    };
+
+    // 規約の変更も names a change. 変更後の規約も names reading material.
+    static MATERIAL: OnceLock<regex::Regex> = OnceLock::new();
+    let material = MATERIAL
+        .get_or_init(|| {
+            regex::Regex::new(concat!(
+                r"(?:規[約則定程]|条[件項文]|事項|手順|手引き|方法|[方指]針|要[項件領]|注意点|変更点|",
+                r"資料|書類|書|案内|別紙|リスト|ガイドライン|マニュアル|ルール|(?P<content>内容))",
+                r"(?:の(?:内容|両方))?(?P<particle>[をはも]|について[はも]?)",
+                // Allow an adverb but not another clause (規約を改定したことに).
+                r"(?:[ぁ-ん]|\p{Han}+(?:しく|[くずに])|[十充]分)*\z",
+            ))
+            .expect("reading material or instructions")
+        })
+        .captures(context)?;
+    // 内容 alone does not identify who is reading (ご意見の内容 vs 規約の内容).
+    if bare_reading && material.name("content").is_some() {
+        return None;
+    }
+    // Only a topic bound to reading material acts as an object for the
+    // actor check. In 先方の各部署も確認 the topic still names the actor.
+    let particle = material.name("particle")?;
+    let mut bound = Cow::Borrowed(clause);
+    if particle.as_str() != "を" {
+        bound.to_mut().replace_range(particle.range(), "を");
+    }
+    Some(bound)
+}
+
+fn acknowledgment(clause: &str) -> Option<regex::Match<'_>> {
     static ACKNOWLEDGMENT: OnceLock<regex::Regex> = OnceLock::new();
     let acknowledgment = ACKNOWLEDGMENT.get_or_init(|| {
         regex::Regex::new(
@@ -843,30 +904,7 @@ fn courtesy_acknowledgment(clause: &str) -> bool {
         )
         .expect("acknowledgment before a request")
     });
-    let Some(m) = acknowledgment.find(clause) else {
-        return false;
-    };
-    let context = &clause[..m.start()];
-    if context.ends_with("読んで") || context.ends_with("読み") {
-        return false;
-    }
-    !context.ends_with(['を', 'に', 'へ'])
-        || [
-            "事情を",
-            "状況を",
-            "都合を",
-            "ご迷惑を",
-            "混雑を",
-            "遅延を",
-            "不便を",
-            "趣旨を",
-            "経緯を",
-            "背景を",
-            "本件を",
-            "システムの変更を",
-        ]
-        .iter()
-        .any(|word| context.ends_with(word))
+    acknowledgment.find(clause)
 }
 
 /// A sign-off is not a new request unless it names a task or object.
@@ -916,14 +954,15 @@ fn is_sign_off(sentence: &str) -> bool {
         ))
         .expect("work attributed to another actor")
     });
-    sentence[..found.start()]
-        .split(RECEIPT_COMMAS)
+    let lead = &sentence[..found.start()];
+    lead.split(RECEIPT_COMMAS)
         .flat_map(str::split_whitespace)
         .all(|phrase| {
-            courtesy_acknowledgment(phrase)
+            acknowledgment(phrase).is_some()
                 || courtesy.is_match(phrase)
                     && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
         })
+        && !has_reader_step(lead, false)
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -933,7 +972,9 @@ fn asks_for_acceptance(sentence: &str) -> bool {
         .get_or_init(|| {
             regex::Regex::new(concat!(
                 r"(?:放念|安心|了承|承知おき|容赦|理解|許し|自愛|愛顧|引き立て|鞭撻|",
-                r"(?:ご理解(?:と|・|、|及び)?|今後とも|引き続き)ご協力|",
+                r"(?P<task>(?:アンケート(?:調査)?|記入|回答|提出|入力|返送)(?:への|に|の)\s*)?",
+                r"ご理解(?:と|・|、|及び)?ご協力|",
+                r"(?P<continued>(?:今後とも|引き続き)ご協力)|",
                 r"\A(?:何卒|どうぞ|引き続き|今後とも)*(?:格別の|特段の)?ご配慮(?:の(?:ほど|程)|を?賜りますよう)|",
                 r"(?:今後とも|引き続き|変わらぬ|日頃の)ご支援)",
                 r"(?:の(?:ほど|程)?|を)?[、，,\s]*(?:ください|下さい|",
@@ -943,21 +984,10 @@ fn asks_for_acceptance(sentence: &str) -> bool {
             ))
             .expect("constant acceptance request pattern")
         })
-        .find(sentence);
+        .captures(sentence);
     acceptance.is_some_and(|found| {
-        let lead = &sentence[..found.start()];
-        let specific_task = found.as_str().starts_with("ご理解")
-            && found.as_str().contains("ご協力")
-            && ["への", "に", "の"].iter().any(|particle| {
-                lead.trim_end()
-                    .strip_suffix(particle)
-                    .is_some_and(|object| {
-                        ["アンケート", "記入", "回答", "提出", "入力"]
-                            .iter()
-                            .any(|task| object.ends_with(task))
-                    })
-            });
-        !(specific_task || has_reader_step(lead))
+        let lead = &sentence[..found.get(0).expect("whole closing").start()];
+        found.name("task").is_none() && !has_reader_step(lead, found.name("continued").is_some())
     })
 }
 
@@ -965,6 +995,12 @@ fn asks_for_acceptance(sentence: &str) -> bool {
 /// follows a withdrawal or an attribution, and keep a request that is
 /// neither quoted nor withdrawn by the text after it.
 fn leaves_reader_request(rest: &str) -> bool {
+    // Keep a pause after the topic from separating it from its predicate.
+    static PAUSE: OnceLock<regex::Regex> = OnceLock::new();
+    let pause = PAUSE.get_or_init(|| {
+        regex::Regex::new(r"([をはも])[、，,]\s*([^、，,をはもが]*?ご?(?:理解|承知|了承))")
+            .expect("pause before acknowledgment")
+    });
     let mut remaining = rest;
     while !remaining.is_empty() {
         let (sentence, after) = match remaining.split_once(SENTENCE_ENDS) {
@@ -972,13 +1008,15 @@ fn leaves_reader_request(rest: &str) -> bool {
             None => (remaining, ""),
         };
         let sentence = sentence.trim().trim_end_matches('ね');
-        if ends_with_request(sentence, LATER_REQUEST_ENDINGS)
-            && !asks_only_on_condition(sentence)
-            && !asks_for_acceptance(sentence)
-            && !is_sign_off(sentence)
-            && !request_is_neutralized(after)
-        {
-            return true;
+        if ends_with_request(sentence, LATER_REQUEST_ENDINGS) {
+            let joined = pause.replace_all(sentence, "$1$2");
+            if !asks_only_on_condition(&joined)
+                && !asks_for_acceptance(&joined)
+                && !is_sign_off(&joined)
+                && !request_is_neutralized(after)
+            {
+                return true;
+            }
         }
         remaining = after;
     }
