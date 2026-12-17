@@ -658,7 +658,6 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
 
     // Inline markup and continuation breaks do not split the sentence. An
     // opaque character keeps protected text from supplying words or punctuation.
-    const PROTECTED_INLINE: char = '\u{fffc}';
     let mut following = String::new();
     for (event, range) in std::iter::once(first_inline).chain(events) {
         let event_end = range.end + bom;
@@ -704,6 +703,7 @@ fn additional_notice_before_request(text: &str, prose: &[Range<usize>]) -> Optio
     (!request_is_neutralized(rest) || leaves_reader_request(rest)).then_some(start..end)
 }
 
+const PROTECTED_INLINE: char = '\u{fffc}';
 const SENTENCE_ENDS: [char; 5] = ['。', '！', '？', '!', '?'];
 const FIRST_REQUEST_ENDINGS: &[&str] = &["ください", "下さい", "いただけますか", "てもらえますか"];
 // A later sentence can ask for the action by naming it as a topic.
@@ -969,17 +969,19 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
     let markers = SOURCE.get_or_init(|| {
         regex::Regex::new(&format!(
             r"(?x)
-            (?P<received>
+            (?P<sent>
+                配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
+                | {WRITER}から(?:の|{ITEM_RECEIPT})
+                | (?:皆(?:様|さま|さん)|各自|あなた)(?:が{ITEM_RECEIPT}|(?:のお?手元)?に届いた)
+                | (?P<implicit>お手元に届いた)
+            )
+            | (?P<received>
                 いただいた | 頂いた | くださった | [てで]くれた | 寄せられた | {ITEM_RECEIPT}
                 | (?:提出|投稿|返送)された | ご(?:提出|投稿|返送)の | (?:様|さま|さん)(?:から|より)
             )
             | (?P<owner>(?:皆(?:様|さま|さん)|お客様)の)
             | (?P<place>(?:[上下前後][記述]|以[上下])の)
             | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の)
-            | (?P<sent>
-                配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
-                | {WRITER}から(?:の|{ITEM_RECEIPT})
-            )
             | を | (?:方|者|様|さま|さん)[はもが]"
         ))
         .expect("source of reading material or change of topic")
@@ -1007,6 +1009,9 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
         }
         let role = if m.name("attachment").is_some() {
             Attachment(subject)
+        } else if m.name("implicit").is_some() && prefix.ends_with('の') {
+            // An explicit holder (先方のお手元) overrides the implied addressee.
+            Received
         } else if m.name("sent").is_some() {
             Sent(subject)
         } else if m.name("received").is_some() {
@@ -1035,18 +1040,17 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
 /// 内容 describes the preceding item; it does not itself assign a task.
 fn names_reading_task(object: &str) -> bool {
     let item = object.strip_suffix("内容").unwrap_or(object);
-    named_material(item.strip_suffix('の').unwrap_or(item))
+    is_material_reference(item.strip_suffix('の').unwrap_or(item), false)
 }
 
-/// A location can point to a table or a specific entry in the text.
-fn located_text(item: &str) -> bool {
+/// Both a location and a transfer can identify a table or list.
+fn referenced_text(item: &str) -> bool {
     let head = item.rsplit('の').next().unwrap_or_default();
-    matches!(head, "表" | "記載")
+    head == "記載"
         || head.ends_with("一覧")
-        || head.strip_suffix('表').is_some_and(|name| {
-            // Separate the table suffix in 料金表 from compounds like 結果発表.
-            name.chars().count() >= 2 && !name.ends_with(['発', '公', '代'])
-        })
+        || head
+            .strip_suffix('表')
+            .is_some_and(|name| !name.ends_with(['発', '公', '代']))
 }
 
 /// A sender can announce an event as easily as a document. Only a
@@ -1071,9 +1075,7 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         ReadingSource::Unstated | ReadingSource::Received => None,
     };
     let subject = reference.unwrap_or(object);
-    let material = |item: &str| {
-        named_material(item) || matches!(source, ReadingSource::Located(_)) && located_text(item)
-    };
+    let material = |item: &str| is_material_reference(item, reference.is_some());
     // Read the subject before the whole modifier to distinguish
     // 手順についてのお知らせ from 休業に伴うお知らせ.
     static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
@@ -1097,8 +1099,25 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     matches!(source, ReadingSource::Attachment(_)) || material(object)
 }
 
+fn is_material_reference(item: &str, referenced: bool) -> bool {
+    let known = |name: &str| named_material(name) || referenced && referenced_text(name);
+    if known(item) {
+        return true;
+    }
+    // An identifier can qualify a material name. A quoted label stays opaque.
+    if let Some(name) = item.strip_suffix(PROTECTED_INLINE) {
+        return known(name.trim_end());
+    }
+    static LABEL: OnceLock<regex::Regex> = OnceLock::new();
+    LABEL
+        .get_or_init(|| {
+            regex::Regex::new(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*\z").expect("identifier")
+        })
+        .find(item)
+        .is_some_and(|label| known(item[..label.start()].trim_end()))
+}
+
 fn named_material(object: &str) -> bool {
-    // For a bare noun, accept conventional instructional heads.
     static INSTRUCTION: OnceLock<regex::Regex> = OnceLock::new();
     INSTRUCTION.get_or_init(|| {
         regex::Regex::new(concat!(

@@ -2535,6 +2535,58 @@ fn leading_action_checks_the_subject_of_a_sent_notice() {
 }
 
 #[test]
+fn leading_action_checks_the_recipient_of_the_material() {
+    let end = "資料を読み、今後ともご協力をお願いします。";
+    for (to_reader, from_reader) in [
+        ("お手元に届いた", "当社に届いた"),
+        ("皆様が受け取った", "皆様から受け取った"),
+        ("皆さんに届いた", "皆さんから届いた"),
+        ("皆様のお手元に届いた", "先方のお手元に届いた"),
+        ("各自が受領した", "受領した"),
+    ] {
+        check_followup_actions(&[
+            (&format!("{to_reader}{end}"), 1),
+            (&format!("{from_reader}{end}"), 0),
+            (
+                &format!("{to_reader}資料を弊社で読み、よろしくお願いします。"),
+                0,
+            ),
+            (
+                &format!("{from_reader}資料を各自で読み、よろしくお願いします。"),
+                1,
+            ),
+        ]);
+    }
+}
+
+#[test]
+fn leading_action_keeps_document_names_before_identifiers() {
+    let end = "をご理解のうえ、不明点はご連絡ください。";
+    for id in ["QT-42", "「G7」"] {
+        for kind in ["資料", "文書", "仕様書"] {
+            check_followup_actions(&[
+                (&format!("{kind}{id}{end}"), 1),
+                (&format!("下記の{kind}{id}の変更{end}"), 0),
+            ]);
+        }
+        check_followup_actions(&[
+            (&format!("下記の{id}{end}"), 0),
+            (&format!("下記の「資料{id}」{end}"), 0),
+            (&format!("送付した別表{id}{end}"), 1),
+        ]);
+    }
+    for source in ["下記の", "お送りした"] {
+        for item in ["年表", "図表", "別表", "料金表", "一覧"] {
+            check_followup_actions(&[
+                (&format!("{source}{item}{end}"), 1),
+                (&format!("{source}{item}の改定{end}"), 0),
+            ]);
+        }
+        check_followup_actions(&[(&format!("{source}結果発表{end}"), 0)]);
+    }
+}
+
+#[test]
 fn leading_action_distinguishes_sending_information_from_assigning_work() {
     for tail in [
         "先日ご案内した料金改定をご理解いただき、よろしくお願いいたします。",
