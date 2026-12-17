@@ -768,7 +768,12 @@ const ITEM_RECEIPT: &str = concat!(
     r"(?:届いた|受け?取った|受けとった|預かった|受け付けた|",
     r"(?:受領|受付|受信|受理)(?:した|している))",
 );
-const WRITER: &str = r"(?:弊社|当社|私(?:たち)?|こちら)";
+// A company can name a team directly or with の. In 弊社サイトで,
+// the company owns the site but does not perform the check.
+const WRITER: &str = concat!(
+    r"(?:(?:弊社|当社)(?:の?[\p{Han}ァ-ヿ]*(?:部|課|室|局|班|チーム|グループ|[社職部]員))?",
+    r"|私(?:たち|ども)?|当方|こちら)",
+);
 const AFFILIATION: &str = r"(?:の[\p{Han}ァ-ヿ]+(?:さん|さま)?)*";
 
 /// Keep required work before an optional contact or a polite closing.
@@ -799,7 +804,9 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
             r"(?P<verb>\p{Han}[うぐすぬぶむるた]|[書描置引届聞続動働開解抜付築]く|[待持立]つ|",
             r"[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
             r"したい|[すてでいえけげせべめれ]る)",
-            r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の-]+を",
+            r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?",
+            r"(?:[\p{Han}ァ-ヿA-Za-z0-9の-]+(?:に関する|に伴う|についての|の))?",
+            r"(?:お知らせ|[ごお]?[\p{Han}ァ-ヿA-Za-z0-9の-]+)を",
         ))
         .expect("modified object before a request")
     });
@@ -815,12 +822,21 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
             return false;
         };
         let clause = bound.as_ref();
-        let Some(object) = relative_object.captures_iter(clause).last() else {
-            // が here belongs to the main action. In 弊社の担当が説明した
+        // に関する names the topic of the document. Unlike 作成した,
+        // it does not assign a separate action to the preceding subject.
+        let modifier = relative_object.captures_iter(clause).last().filter(|m| {
+            let prefix = &clause[..m.name("verb").expect("object modifier").end()];
+            !prefix.ends_with("に関する") && !prefix.ends_with("に伴う")
+        });
+        let Some(object) = modifier else {
+            // The writer governs the main action here. In 弊社の担当が説明した
             // 書類, the relative clause below leaves the reader's task intact.
             static MEMBER: OnceLock<regex::Regex> = OnceLock::new();
             let member = MEMBER.get_or_init(|| {
-                regex::Regex::new(&format!(r"\A{WRITER}{AFFILIATION}が")).expect("writer as actor")
+                regex::Regex::new(&format!(
+                    r"(?:\A|を){WRITER}(?:にて|で|{AFFILIATION}[がはも])"
+                ))
+                .expect("writer as actor")
             });
             return !other_actor.is_match(clause) && !member.is_match(clause);
         };
@@ -843,9 +859,27 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
     })
 }
 
+fn review_prefix(clause: &str) -> Option<&str> {
+    let clause = clause.strip_suffix("ますので").unwrap_or(clause);
+    if let Some(stem) = clause.strip_suffix("させていただき") {
+        return stem
+            .strip_suffix("確認")
+            .or_else(|| stem.strip_suffix("見直"));
+    }
+    // 資料の見直し names a task, whereas 資料を見直し continues a verb.
+    clause.strip_suffix("確認し").or_else(|| {
+        clause
+            .strip_suffix("見直し")
+            .filter(|s| !s.ends_with(['の', 'と', 'や']))
+    })
+}
+
 /// Keep a concrete request before a courtesy, excluding a trailing
 /// condition such as 不明点があれば even when there is no comma.
 fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
+    if let Some(context) = review_prefix(clause) {
+        return review_clause(clause, context);
+    }
     static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
@@ -888,7 +922,7 @@ fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
         }
         object
     } else {
-        return Some(Cow::Borrowed(clause));
+        return review_clause(clause, &clause[..action.start()]);
     };
 
     let Some(particle) = object_particle(context) else {
@@ -902,6 +936,9 @@ fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
         if source == ReadingSource::Received || names_another_reader(object) {
             return None;
         }
+        if general_closing && describes_document_event(object) {
+            return None;
+        }
         if general_closing && source == ReadingSource::Unstated {
             let emphasis =
                 object.starts_with("必ず") || context[particle.end()..].starts_with("必ず");
@@ -912,15 +949,36 @@ fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
     } else if !asks_to_study(object, source) {
         return None;
     }
-    // A topic bound to the predicate acts as an object for the actor check.
-    // In 先方の各部署も確認 the topic still names the actor.
+    Some(bind_object(clause, start, particle))
+}
+
+// 弊社の規約も marks the material, while 弊社の各部署も names the actor.
+// An earlier topic can still govern the check across a relative clause.
+fn review_clause<'a>(clause: &'a str, context: &str) -> Option<Cow<'a, str>> {
+    if addresses_readers(context) {
+        return Some(Cow::Borrowed(&clause[context.len()..]));
+    }
+    let Some(particle) = object_particle(context) else {
+        return Some(Cow::Borrowed(clause));
+    };
+    let object = &context[..particle.start()];
+    if names_another_reader(object) {
+        return None;
+    }
+    if names_reading_task(object) {
+        return Some(bind_object(clause, 0, particle));
+    }
+    Some(Cow::Borrowed(clause))
+}
+
+fn bind_object<'a>(clause: &'a str, start: usize, particle: regex::Match<'_>) -> Cow<'a, str> {
     let mut bound = Cow::Borrowed(&clause[start..]);
     if particle.as_str() != "を" {
         bound
             .to_mut()
             .replace_range(particle.start() - start..particle.end() - start, "を");
     }
-    Some(bound)
+    bound
 }
 
 /// Locate the argument of 読む or 理解する independently of the noun.
@@ -950,7 +1008,7 @@ fn addresses_readers(context: &str) -> bool {
     READERS
         .get_or_init(|| {
             regex::Regex::new(&format!(
-                r"(?x)(?:\A|の|を)(?:{GROUP_ADDRESS}[はもで]|各自[はもで]|あなた[はも])
+                r"(?x)(?:\A|[のをはも])(?:{GROUP_ADDRESS}[はもで]|各自[はもで]|あなた[はも])
                     | (?:\A|を)(?:{SERVICE_USER})?{CUSTOMER_ADDRESS}[はも] | (?:いただいた|頂いた)方[はも]",
             ))
             .expect("explicit reader of a document")
@@ -965,7 +1023,7 @@ fn names_another_reader(object: &str) -> bool {
     TOPIC
         .get_or_init(|| {
             regex::Regex::new(&format!(
-                r"\A{WRITER}{AFFILIATION}(?:でも|[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
+                r"\A{WRITER}(?:でも|{AFFILIATION}[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
             ))
             .expect("writer or third party as reader")
         })
@@ -991,7 +1049,7 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
             r"(?x)
             (?P<sent>
                 配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
-                | {WRITER}{AFFILIATION}から(?:の|{ITEM_RECEIPT})
+                | {WRITER}{AFFILIATION}(?:から|より)(?:の|{ITEM_RECEIPT})
                 | (?:{GROUP_ADDRESS}|各自|あなた|(?P<customer>(?:{SERVICE_USER})?{CUSTOMER_ADDRESS}))
                   (?:が{ITEM_RECEIPT}|(?:の(?:お?手元|ご?自宅))?に届いた)
                 | (?P<implicit>(?:お手元|ご自宅)に届いた)
@@ -1063,7 +1121,11 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
 /// 内容 describes the preceding item; it does not itself assign a task.
 fn names_reading_task(object: &str) -> bool {
     let item = object.strip_suffix("内容").unwrap_or(object);
-    is_material_reference(item.strip_suffix('の').unwrap_or(item), false)
+    let item = item.strip_suffix('の').unwrap_or(item);
+    is_material_reference(item, false)
+        || ["お知らせ", "通知", "案内文", "案内状", "様式", "書式"]
+            .iter()
+            .any(|title| item.ends_with(title))
 }
 
 /// Both a location and a transfer can identify a table or list.
@@ -1254,6 +1316,7 @@ fn is_sign_off(sentence: &str) -> bool {
                 || phrase.ends_with("ありがとうございました")
                 || verb.ends_with("読み")
                 || verb.ends_with("読んで")
+                || review_prefix(phrase).is_some()
                 || courtesy.is_match(phrase)
                     && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
         })
@@ -1293,9 +1356,10 @@ fn leaves_reader_request(rest: &str) -> bool {
     // Keep a pause after the topic from separating it from its predicate.
     static PAUSE: OnceLock<regex::Regex> = OnceLock::new();
     let pause = PAUSE.get_or_init(|| {
-        regex::Regex::new(
-            r"([をはも])[、，,]\s*([^、，,をはもが]*?(?:ご?(?:理解|承知|了承)|読(?:み|んで)))",
-        )
+        regex::Regex::new(&format!(
+            r"(?x)(\A{WRITER}(?:にて|で|{AFFILIATION}[がはも]))[、，,]\s*
+                | ([をはも])[、，,]\s*([^、，,をはもが]*?(?:ご?(?:理解|承知|了承|確認)|見直し|読(?:み|んで)))",
+        ))
         .expect("pause before acknowledgment or reading")
     });
     let mut remaining = rest;
@@ -1306,7 +1370,7 @@ fn leaves_reader_request(rest: &str) -> bool {
         };
         let sentence = sentence.trim().trim_end_matches('ね');
         if ends_with_request(sentence, LATER_REQUEST_ENDINGS) {
-            let joined = pause.replace_all(sentence, "$1$2");
+            let joined = pause.replace_all(sentence, "$1$2$3");
             if !asks_only_on_condition(&joined)
                 && !asks_for_acceptance(&joined)
                 && !is_sign_off(&joined)
