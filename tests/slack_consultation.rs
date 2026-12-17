@@ -1080,6 +1080,48 @@ fn a_layout_change_distinguishes_prefaces_topics_and_reported_requests() {
 }
 
 #[test]
+fn a_reason_can_describe_the_reader_or_the_material_to_keep_together() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut mismatches = Vec::new();
+    for (reason, allow_split) in [
+        ("上司は表も編集するので", false),
+        ("先方は資料も毎回見るので", false),
+        ("先方は画像も保存したいので", false),
+        ("相手は表も参考にするので", false),
+        ("先方は資料も見られるので", false),
+        ("契約者は資料も必要ですが", false),
+        ("先方はひらがなの表も読むので", false),
+        ("研究班はこの資料もあとで返すので", false),
+        ("研究班が選ぶこの資料もあとで返すので", true),
+        ("広報の人はもらった表も翌日には配るので", false),
+        ("広報の人がもらった表も翌日には配るので", true),
+        ("先方が昨日もらった資料は読むと長いので", true),
+        ("先方からもらった表は見て説明するので", true),
+        ("上司がいつも使う表は見ると長いので", true),
+        ("先方が持つ資料は読むと長いので", true),
+        ("いつもの表は必要なので", true),
+        ("いつも使う表は保管するので", true),
+        ("来年のはがきの画像は自分で印刷するので", true),
+        ("ひらがなの表は見ると読みやすいので", true),
+        ("手もとの資料は読むと長いので", true),
+        ("来週は表は見ると長いので", true),
+        ("ハードリンクは一つなので", true),
+        ("フロントエンドリンクは一つなので", true),
+        ("スポーツドリンクは不要なので", false),
+    ] {
+        let situation =
+            format!("親投稿とスレッド返信に分けてください。{reason}、分けないでください。");
+        request["context"]["situation"] = json!(situation);
+        if finish(&request, split).is_ok() != allow_split {
+            mismatches.push(reason);
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(

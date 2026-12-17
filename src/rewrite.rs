@@ -1702,36 +1702,74 @@ fn refers_to_post(lead: &str) -> bool {
     true
 }
 
-/// A topic can be a compound (工程表), a coincidental ending (発表),
-/// or an object of a verb in a reason (相手は表も見るので).
-fn layout_object(before: &str, noun: &str, after: &str) -> bool {
-    // Check who governs the predicate. In 「先方が作った資料は読むと長い」
-    // the subject belongs to the modifier, not the reason after 資料.
-    // Roles and department names are open-ended. Look for an independent
-    // topic followed by a predicate about reading or using the material.
-    static READER_PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\A[はも](?:すでに|既に|後で|あとで|じっくり|よく|一緒に|必ず|先に|すぐに?|改めて)*",
-            r"(?:読[むんまめ]|読み(?:ま|た)|見(?:る|て|たい|ま|ない|せ)|開[くきいけ]|使[ういっえ]|",
-            r"必要|欲しい|比べ|確かめ|(?:確認|参照|利用|チェック|添付|閲覧|共有|印刷|説明|ダウンロード)(?:する|すれ|し))",
+/// 「先方は表も見る」 describes the reader's action. In 「先方が作った表は見ると長い」,
+/// 先方 is the subject of 作った and the table remains the target of 分けないで.
+fn describes_material_use(before: &str, tail: &str) -> bool {
+    let Some(reason) = tail.strip_prefix(['は', 'も']) else {
+        return false;
+    };
+    // Match the inflection at the end of the reason. This lets adverbs vary
+    // and keeps a conditional such as 読むと長い from ending at 読む.
+    const ACTION: &str = concat!(
+        r"(?:[うくぐつぬぶむる]|[^で]す|[\p{Han}っいてしきけげせめれべ]た|[んい]だ|",
+        r"[^く]ない|たい|ません|[欲ほ]しい)",
+    );
+    static REASON_PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?:{ACTION}|必要な?)(?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
         ))
-        .expect("predicate of a reason about using an attachment")
+        .expect("predicate in a reason for a post layout")
     });
-    static MODIFIER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?:[っいてしきけげせめれべ]た|[んい]だ|[てでいすべせけめれ]る|",
-            r"\p{Han}[たるうくぐすぬぶむ]|(?:中|済み)の|[\p{Han}ァ-ヿ]な|(?:し|た|き|やす|にく)い)",
+    if !REASON_PREDICATE.is_match(reason) {
+        return false;
+    }
+
+    // An empty modifier means the noun follows immediately. Require a
+    // phrase boundary to avoid taking kana in もらった or はがき for particles.
+    const NOUN_BOUNDARY: &str = r"(?:\z|[^\p{Hiragana}]|[こそあど]の|ための)";
+    static NOUN_START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"\A{NOUN_BOUNDARY}")).expect("start of a noun phrase")
+    });
+    static SUBJECT_END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Han}ァ-ヿa-zA-Z0-9」』”]\z").expect("end of a nominal subject")
+    });
+    static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?:{ACTION}|[\p{{Han}}ァ-ヿ]な|(?:し|き|やす|にく)い){NOUN_BOUNDARY}|(?:中|済み)の"
         ))
         .expect("a predicate modifying an attachment")
     });
-    if let Some((subject, modifier)) = before.rsplit_once(['は', 'が', 'も']) {
-        let tail = after.trim_start_matches(['」', '』', '”']);
-        let relative = before[subject.len()..].starts_with('が') && MODIFIER.is_match(modifier);
-        let time_topic =
-            matches!(subject, "今日" | "本日" | "明日" | "今夜" | "今週") && tail.starts_with('は');
-        if !subject.is_empty() && !relative && !time_topic && READER_PREDICATE.is_match(tail) {
+    static TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:[今本明昨]日|今夜|(?:今|来|先|翌|再来|毎)[週月年])\z")
+            .expect("time topic")
+    });
+    // Resolve the outer subject first. In 「先方がいつも使う表」 the が
+    // belongs to 使う. A separate topic can precede the whole clause,
+    // as in 「先方はもらった表も見る」.
+    for (at, marker) in before.match_indices(['は', 'が', 'も']) {
+        let subject = &before[..at];
+        if subject.is_empty() {
+            continue;
+        }
+        let modifier = &before[at + marker.len()..];
+        let relative = RELATIVE.is_match(modifier);
+        if relative && marker != "は" {
             return false;
         }
+        // 先方は can introduce ひらがなの表. For も require a boundary
+        // on the right, since a script change also occurs inside 手もと.
+        let follows_subject = marker != "も" && SUBJECT_END.is_match(subject);
+        if relative || follows_subject || NOUN_START.is_match(modifier) {
+            return tail.starts_with('も') || !TIME.is_match(subject);
+        }
+    }
+    false
+}
+
+fn layout_object(before: &str, noun: &str, after: &str) -> bool {
+    let after = after.trim_start_matches(['」', '』', '”']);
+    if describes_material_use(before, after) {
+        return false;
     }
     // Compounds keep their head noun by default. Exclude unrelated
     // lexical endings, including occupational names ending in リスト.
@@ -1766,20 +1804,20 @@ fn layout_object(before: &str, noun: &str, after: &str) -> bool {
                 .rsplit(|c: char| !('ァ'..='ヿ').contains(&c))
                 .next()
                 .unwrap_or("");
-            stem != "シュ"
-                && (!stem.ends_with('ド')
-                    || [
-                        "ロード",
-                        "コード",
-                        "スライド",
-                        "クラウド",
-                        "カード",
-                        "ガイド",
-                        "ボード",
-                        "ワード",
-                    ]
-                    .iter()
-                    .any(|suffix| stem.ends_with(suffix)))
+            // ド can end the modifier of リンク (ハード + リンク). Prefer
+            // that reading unless the word or its context indicates a drink.
+            match stem.strip_suffix('ド') {
+                None => stem != "シュ",
+                Some(
+                    "" | "ソフト" | "スポーツ" | "エナジー" | "ウェルカム" | "ホット" | "ミルク",
+                ) => false,
+                Some(_) => {
+                    let predicate = after.strip_prefix(['は', 'も']).unwrap_or(after);
+                    !["自由", "関係な", "飲"]
+                        .iter()
+                        .any(|s| predicate.starts_with(s))
+                }
+            }
         }
         "ファイル" => !before.ends_with("プロ"),
         "テキスト" => !before.ends_with("コン"),
