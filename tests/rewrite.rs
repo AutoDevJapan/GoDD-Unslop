@@ -2686,7 +2686,10 @@ fn rewrite_prompt_includes_the_skills_kpt_scope_and_caller_questions() {
     ] {
         assert!(kpt.contains(rule), "{rule}");
     }
-    assert!(guidance.contains("ここでは質問を返さないでください"));
+    assert!(guidance.contains("改稿に必要な事実は、呼び出し側が改稿前に確認します。"));
+    assert!(guidance.contains(
+        "呼び出し側に不足情報を尋ねる質問は、改稿本文にも本文の外にも加えないでください。"
+    ));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(payload).unwrap(),
         request

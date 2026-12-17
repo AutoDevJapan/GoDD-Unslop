@@ -39,3 +39,36 @@ Mermaid の図と Markdown の表を表示できる投稿先で試してくだ�
 ```powershell
 @{ text = Get-Content -Raw -Encoding utf8 estimate.md } | ConvertTo-Json | godd-unslop rewrite -
 ```
+
+## Slack で実装方針を相談する
+
+`context.channel` に `chat` を指定し、`context.situation` に Slack に載せることと、親投稿とスレッド返信に分けることを書きます。 [通知の再試行回数を相談する入力例](slack-consultation-request.json)
+
+```sh
+godd-unslop rewrite slack-consultation-request.json
+```
+
+`rewritten_text` で「親投稿」と「スレッド返信」の見出しを探し、それぞれの本文を使います。Slack に貼り付けた後、投稿欄で改行と箇条書きを確認できます。 [Slack のメッセージ書式](https://slack.com/help/articles/202288908-Format-your-messages-in-Slack)
+
+### 親投稿
+
+> 通知の再試行回数の決め方について相談です。
+
+### スレッド返信
+
+> 一時的な障害で通知を送れなかったときの再試行回数を決めたいです。
+>
+> - **A案**は、すべての通知で再試行回数を統一します。設定は1か所で済みますが、通知ごとに調整するには別の仕組みが要ります。
+> - **B案**は、通知の種類ごとに再試行回数を設定します。設定は増えますが、重要な通知だけ再試行回数を増やせます。
+>
+> 今回は重要な通知を優先したいので、僕はB案がよいと思っています。B案で進めてもいいですか？
+
+### 一投稿で着手を確認する
+
+実装を先に始めてよいか、一投稿で相談する例です。 [着手を確認する入力例](slack-start-approval-request.json)
+
+```sh
+godd-unslop rewrite slack-start-approval-request.json
+```
+
+`rewritten_text` には、呼び出し側の実装を先に始めたいという提案、同じ公開関数を使うので現行の設定で実装を始められるという理由、着手してよいかを尋ねる文が、この順で入ります。
