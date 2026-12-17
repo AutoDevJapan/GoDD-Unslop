@@ -2441,6 +2441,44 @@ fn leading_action_distinguishes_a_notice_location_from_its_subject() {
 }
 
 #[test]
+fn leading_action_checks_what_a_notice_is_about() {
+    for link in ["の", "に関する", "に伴う", "についての"] {
+        let event = format!("添付の休業{link}お知らせ");
+        let guide = format!("添付の申込手順{link}お知らせ");
+        let end = "をご理解いただき、よろしくお願いします。";
+        check_followup_actions(&[
+            (&format!("{event}{end}"), 0),
+            (&format!("{guide}{end}"), 1),
+            (
+                &format!("{event}をお読みのうえ、不明点はご連絡ください。"),
+                1,
+            ),
+        ]);
+    }
+}
+
+#[test]
+fn leading_action_distinguishes_a_document_reference_from_an_event() {
+    for place in ["上記", "以下", "前述", "前記"] {
+        let end = "をご理解のうえ、不明点はご連絡ください。";
+        for title in ["お知らせ", "ご案内", "ご案内状", "案内文"] {
+            let document = format!("{place}の{title}{end}");
+            let event = format!("{place}の運休に関する{title}{end}");
+            check_followup_actions(&[(&document, 1), (&event, 0)]);
+        }
+    }
+    check_followup_actions(&[
+        ("下記の運休をご理解いただき、よろしくお願いします。", 0),
+        ("下記のお知らせを読み、今後ともご協力をお願いします。", 1),
+        (
+            "皆様からいただいた下記のご案内を読み、今後ともご協力をお願いします。",
+            0,
+        ),
+        ("同封の案内文をご理解のうえ、不明点はご連絡ください。", 1),
+    ]);
+}
+
+#[test]
 fn leading_action_distinguishes_sending_information_from_assigning_work() {
     for tail in [
         "先日ご案内した料金改定をご理解いただき、よろしくお願いいたします。",

@@ -958,6 +958,7 @@ enum ReadingSource<'a> {
     Received,
     Sent(&'a str),
     Attachment(&'a str),
+    Located(&'a str),
 }
 
 /// Return the direction of transfer and the end of any relative clause
@@ -973,7 +974,8 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
                 | (?:提出|投稿|返送)された | ご(?:提出|投稿|返送)の | (?:様|さま|さん)(?:から|より)
             )
             | (?P<owner>(?:皆(?:様|さま|さん)|お客様)の)
-            | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の|下記の)
+            | (?P<place>\A(?:[上下前後][記述]|以[上下])の)
+            | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の)
             | (?P<sent>
                 配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
                 | {WRITER}から(?:の|{ITEM_RECEIPT})
@@ -988,6 +990,8 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
         let subject = &object[marker.end()..];
         let role = if m.name("attachment").is_some() {
             Attachment(subject)
+        } else if m.name("place").is_some() {
+            Located(subject)
         } else if m.name("sent").is_some() {
             Sent(subject)
         } else if m.name("received").is_some() {
@@ -1032,18 +1036,27 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         return false;
     }
 
-    // 同封のご案内 points directly to a document. In 同封の休業のご案内
-    // the intervening topic still determines what the reader must understand.
-    let is_notice = |s: &str| matches!(s, "通知" | "お知らせ" | "ご案内");
-    if let ReadingSource::Attachment(subject) | ReadingSource::Sent(subject) = source
-        && is_notice(subject)
-    {
-        return true;
-    }
-    if let Some((topic, title)) = object.rsplit_once('の')
-        && is_notice(title)
-    {
-        return named_material(topic);
+    // A position points to text. Keep any topic between it and the title.
+    let subject = match source {
+        ReadingSource::Located(s) | ReadingSource::Attachment(s) => s,
+        ReadingSource::Sent("通知" | "お知らせ" | "ご案内") => return true,
+        _ => object,
+    };
+    // Read the subject before the whole modifier to distinguish
+    // 手順についてのお知らせ from 休業に伴うお知らせ.
+    static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
+    let notice = NOTICE.get_or_init(|| {
+        regex::Regex::new(r"(?:\A|についての|に関する|に伴う|の)(?:通知|お知らせ|ご?案内[状文]?)\z")
+            .expect("notice qualifier and title")
+    });
+    if let Some(title) = notice.find(subject) {
+        let topic = &subject[..title.start()];
+        if !topic.is_empty() {
+            return named_material(topic);
+        }
+        if matches!(source, ReadingSource::Located(_)) {
+            return true;
+        }
     }
 
     // A reference to supplied material can introduce an unknown title.
