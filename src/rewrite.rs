@@ -1649,12 +1649,6 @@ fn refers_to_post(lead: &str) -> bool {
         ))
         .expect("explicit non-post object")
     });
-    // In 見るとのことなので the report belongs to 見る. Its のこと
-    // does not introduce a new target like 添付のことですが does.
-    static REPORT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"と(?:の|いう)(?:こと|\p{Han}+)(?:なので|のため|です(?:が|けれども?)?)\z")
-            .expect("reported reason")
-    });
     // Classify the end of a preface, so a modifier before an apology or
     // reason need not be known in advance. A noun or its topic marker stays.
     static PREFACE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1691,16 +1685,19 @@ fn refers_to_post(lead: &str) -> bool {
         if SUBJECT.is_match(topic) {
             return true;
         }
-        let clause = REPORT.find(topic).map_or(topic, |m| &topic[..m.start()]);
-        let other = OTHER_OBJECT.captures_iter(clause).any(|matched| {
+        let other = OTHER_OBJECT.captures_iter(topic).any(|matched| {
             // An unrelated word may share a suffix with an attachment.
             let Some(object) = matched.name("object") else {
-                return true;
+                // The のこと in 見るとのことでした belongs to the report.
+                // Leave the tense and the quote boundary to report_predicate.
+                let span = matched.get(0).unwrap();
+                return !(span.as_str().starts_with("のこと")
+                    && topic[..span.start()].ends_with('と'));
             };
             layout_object(
-                &clause[..object.start()],
+                &topic[..object.start()],
                 object.as_str(),
-                &clause[object.end()..],
+                &topic[object.end()..],
             )
         });
         if other || !PREFACE.is_match(topic) {
@@ -1906,7 +1903,7 @@ fn predicate_parts(text: &str) -> (&str, &str) {
 // Look for a complete reporting predicate, including its tense and aspect.
 // A message noun alone cannot distinguish 返信が来た from 返信が消えた.
 enum Report {
-    Speaker,
+    Testimony,
     Indirect,
 }
 
@@ -1916,40 +1913,44 @@ fn report_predicate(text: &str) -> Option<Report> {
         // A source such as 昨日の打ち合わせ can include kana between
         // and after the kanji. Keep case particles outside the noun.
         let noun = r"[\p{Han}ァ-ヿA-Za-z0-9][\p{Han}ァ-ヿA-Za-z0-9\p{Hiragana}&&[^はもがにでと]]*";
-        let message = r"(?:連絡|返事|返答|返信|回答|報告|通知|話|知らせ|メール|電話)";
-        let past = format!(r"(?:た|て(?:い[るた]|ある|あった|(?:い|あり|おり){POLITE_END}))");
+        // The い in ている can drop in both 言ってた and 聞いてます.
+        let past = format!(r"(?:た|て(?:い?[るた]|ある|あった|(?:い|あり|おり)?{POLITE_END}))");
         let vowel = format!(r"(?:る|{past}|{POLITE_END})");
         let u = format!(r"(?:う|っ{past}|い{POLITE_END}|われ{vowel})");
         let ku = format!(r"(?:く|い{past}|き{POLITE_END}|かれ{vowel})");
+        let ru = format!(r"(?:る|っ{past}|り{POLITE_END})");
         let suru = format!(r"(?:する|し{past}|し{POLITE_END}|され{vowel})");
+        // Bind the particle and the verb to a communication noun. An
+        // arbitrary subject before がある, e.g. 余白, introduces a result.
+        let message = r"(?:お|ご)?(?:連絡|返事|返答|返信|回答|報告|通知|話|知らせ|メール|電話|指示|依頼|記載)";
+        let arrival = format!(r"(?:あ{ru}|入{ru}|来{vowel}|届{ku})");
+        let transfer = format!(r"(?:(?:受け|くれ){vowel}|もら{u}|いただ{ku})");
+        let copula = r"(?:な|だ|だった|です|でした)";
         Regex::new(&format!(
             r"(?x)\A[もは]?
                 (?P<source>(?:{noun}(?:から|より|[にでがはもと])[はも]?)*)
                 (?:\p{{Han}}{{2,4}}|さっき|先ほど)?
                 (?:
-                    (?P<speech>
-                        (?:言|い){u}
+                    (?P<testimony>
+                        (?:言|い|伺|うかが){u} | 聞{ku}
                         | 話(?:す|し{past}|し{POLITE_END}|し合{u}|され{vowel})
                         | (?:おっしゃ|仰)(?:る|っ{past}|い{POLITE_END})
                     )
-                    | (?:聞|書){ku} | (?:思|伺){u} | (?:考え|感じ|伝え|頼まれ){vowel}
-                    | 教わ(?:る|っ{past}|り{POLITE_END})
+                    | 書{ku} | 思{u} | (?:考え|感じ|伝え|頼まれ){vowel}
+                    | (?:教わ|決ま){ru} | 教えて{transfer}
                     | 見込(?:む|んだ|み{POLITE_END})
                     | (?:記載|相談|確認|予想){suru}
-                    | の?{message}(?:
-                        [がはも](?:あ(?:る|っ{past}|り{POLITE_END})|来{vowel}|届{ku})
-                        | を受け{vowel}
-                    )
-                    | の(?:こと|話)(?:な|だ|だった|です)?
-                    | あ(?:る|った|ります|りました)
+                    | の?{message}(?:[がはも]{arrival}|を{transfer})
+                    | (?:の|いう)(?:こと|{message}){copula}?
+                    | {noun}にあ{ru}
                 )\z"
         ))
         .expect("report with its source or recipient")
     });
     let (predicate, _) = predicate_parts(text);
     let matched = REPORT.captures(predicate)?;
-    if matched.name("speech").is_some() && matched["source"].is_empty() {
-        Some(Report::Speaker)
+    if matched.name("testimony").is_some() && matched["source"].is_empty() {
+        Some(Report::Testimony)
     } else {
         Some(Report::Indirect)
     }
@@ -1996,7 +1997,59 @@ struct ReasonPredicate<'a> {
     clause: &'a str,
     scheduled: bool,
     report: Option<Report>,
-    conditional: bool,
+    consequence: Option<Consequence>,
+}
+
+// The subject belongs to the consequence, not to the verb that takes the
+// material. 表を見ると話が早い describes the conversation. In 表を開くと
+// 話が見えない the same subject describes what the screen no longer shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consequence {
+    Discussion,
+    OtherSubject,
+    ImplicitSubject,
+}
+
+impl Consequence {
+    fn classify(text: &str) -> Self {
+        static DISCUSSION: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:話|議論|説明|相談|判断|理解|質問|機嫌|時間|枚数|文字数)\z")
+                .expect("discussion or amount of work")
+        });
+        static DISPLAY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"見え|読め|隠れ|埋もれ|消え|表示|途切れ|重な")
+                .expect("visibility of a message")
+        });
+        let Some((subject, predicate)) = text.split_once('が') else {
+            return Self::ImplicitSubject;
+        };
+        if subject.is_empty()
+            || predicate.is_empty()
+            || subject.ends_with('な') && predicate.starts_with('ら')
+        {
+            return Self::ImplicitSubject;
+        }
+        if (subject.ends_with("文字") && text_amount(predicate))
+            || (DISCUSSION.is_match(subject) && !DISPLAY.is_match(predicate))
+        {
+            Self::Discussion
+        } else {
+            Self::OtherSubject
+        }
+    }
+}
+
+// Amount and length can change (長くなる), exceed a limit (長すぎる)
+// or be stated directly (長い). They do not describe glyph size.
+fn text_amount(predicate: &str) -> bool {
+    static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:多|少な|長|短)(?:い|く|すぎ|過ぎ|かった)|",
+            r"足り(?:な|ません)|不足|増え|減[るりっら]"
+        ))
+        .expect("amount of text")
+    });
+    AMOUNT.is_match(predicate)
 }
 
 fn reason_predicate(reason: &str) -> Option<ReasonPredicate<'_>> {
@@ -2009,47 +2062,49 @@ fn reason_predicate(reason: &str) -> Option<ReasonPredicate<'_>> {
     });
     let body = END.find(reason).map_or(reason, |m| &reason[..m.start()]);
     let (body, report) = unquote_reason(body);
-    let predicate = |text, conditional| {
+    let predicate = |text, consequence| {
         let (clause, suffix) = predicate_parts(text);
         (!clause.is_empty()).then_some(ReasonPredicate {
             clause,
             scheduled: suffix.starts_with("予定"),
             report,
-            conditional,
+            consequence,
         })
     };
     let mut start = 0;
     let mut companion = false;
-    let mut conditional = false;
+    let mut consequence = None;
     for link in LINK.find_iter(body) {
         let left = &body[start..link.start()];
         match link.as_str() {
             "と" => {
                 companion = !ends_predicate(left);
-                if !companion && body[link.end()..].contains('が') {
-                    // 開くと返信が消える: keep the consequence and its subject.
-                    start = link.end();
-                    conditional = true;
+                if !companion {
+                    let role = Consequence::classify(&body[link.end()..]);
+                    if role != Consequence::ImplicitSubject {
+                        start = link.end();
+                    }
+                    consequence = Some(role);
                 }
             }
             "ながら" | "つつ" if !companion => {
                 // 見ながら話す takes the material with the first verb.
-                return predicate(&body[start..link.end()], conditional);
+                return predicate(&body[start..link.end()], consequence);
             }
             "ながら" | "つつ" | "てから" | "でから" => {
                 // 同僚と話しながら見る takes it with the following verb.
                 start = link.end();
                 companion = false;
             }
-            _ => return predicate(left, conditional),
+            _ => return predicate(left, consequence),
         }
     }
-    predicate(&body[start..], conditional)
+    predicate(&body[start..], consequence)
 }
 
 const POLITE_END: &str = r"ま(?:す|した|せん(?:でした)?)";
 const NEGATIVE_END: &str = r"な(?:い|かった)";
-const CONTINUATIVE_END: &str = r"(?:た(?:い|かった|くな(?:い|かった))|ながら|つつ)";
+const CONTINUATIVE_END: &str = r"(?:た(?:い|かった|くな(?:い|かった))|ながら|つつ|やすい)";
 
 // Leave the linking particle on the main verb, so 書いている and
 // 書いていただきます have the same 書いて form for the conjugation check.
@@ -2254,7 +2309,7 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         clause,
         scheduled,
         report,
-        conditional,
+        consequence,
     }) = reason_predicate(reason)
     else {
         return !tail.starts_with('が') || lead.is_setting();
@@ -2265,11 +2320,19 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:\p{Han}[長員者師官役]|さん|さま|先生|様|氏)\z").expect("personal title")
     });
+    if consequence == Some(Consequence::Discussion) {
+        return false;
+    }
     let predicate = material_predicate(clause, lead, noun, scheduled);
     // 表を開く normally consumes the object. In 表を開くと返信が消える
     // the separate subject describes the display after opening the table.
     if tail.starts_with('を') {
-        return conditional
+        // A medium can supply the context of a missing subject in
+        // スマホでは表を開くと崩れる. Require an actual change of state.
+        if consequence == Some(Consequence::ImplicitSubject) {
+            return lead.is_setting() && predicate == MaterialPredicate::State;
+        }
+        return consequence == Some(Consequence::OtherSubject)
             && matches!(
                 predicate,
                 MaterialPredicate::State
@@ -2277,28 +2340,25 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
                     | MaterialPredicate::Unresolved
             );
     }
-    // An attributed preference (先方は表も見やすいと言った) has a
-    // reader. A description of legibility alone keeps the material in focus.
-    if matches!(report, Some(Report::Speaker))
-        && matches!(lead, MaterialLead::Actor { .. })
-        && tail.starts_with('も')
-        && clause.ends_with("やすい")
-    {
-        return false;
+    // A reader can report ease of use (見やすい) or a property of
+    // the material (崩れやすい). Only the former takes an object.
+    if clause.ends_with("やすい") {
+        return !(matches!(report, Some(Report::Testimony))
+            && matches!(lead, MaterialLead::Actor { .. })
+            && tail.starts_with('も')
+            && predicate == MaterialPredicate::Use);
     }
     // Only treat 文字 as a display subject on its own or after a setting.
     // Avoid matching compounds like 絵文字 or the length of the post.
     if noun == "文字" {
-        if !(before.is_empty() || (lead.is_setting() && before.ends_with(['は', 'も']))) {
+        if text_amount(clause)
+            || !(before.is_empty() || (lead.is_setting() && before.ends_with(['は', 'も'])))
+        {
             return false;
         }
         return match predicate {
             MaterialPredicate::State | MaterialPredicate::NeedsActor => true,
-            MaterialPredicate::Unresolved => {
-                (ends_predicate(clause) || lead.is_setting())
-                    && !clause.ends_with("多い")
-                    && !clause.ends_with("少ない")
-            }
+            MaterialPredicate::Unresolved => ends_predicate(clause) || lead.is_setting(),
             _ => false,
         };
     }

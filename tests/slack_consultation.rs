@@ -1739,6 +1739,13 @@ fn the_reader_and_the_display_are_different_subjects_of_a_report() {
         ("先方は表も必須と聞いたので", false),
         ("先方は表も大事と言っていたので", false),
         ("先方は表も見やすいと言っていたので", false),
+        ("先方は表も見やすいと聞いたので", false),
+        ("先方は表も見やすいと伺ったので", false),
+        ("先方は表も見やすいと思うので", true),
+        ("先方は表も崩れやすいと聞いたので", true),
+        ("先方は表も崩れやすいと言っていたので", true),
+        ("担当者は資料も確認しやすいと聞いたので", false),
+        ("端末では資料も確認しやすいと聞いたので", true),
         ("彼らは画像も見やすいので", true),
         ("先方は表も見やすいので", true),
         ("先方の画面では表も見やすいと言っていたので", true),
@@ -1774,6 +1781,101 @@ fn the_reader_and_the_display_are_different_subjects_of_a_report() {
         ("先方は資料も読み込まないと言っていたので", false),
         ("先方は表が見たいらしいと聞いたので", false),
         ("先方は表も話してから直すので", false),
+    ]);
+}
+
+#[test]
+fn a_report_keeps_its_content_across_register_and_aspect() {
+    for report in [
+        "とのことでした",
+        "と言ってた",
+        "って言ってた",
+        "と聞いてる",
+        "と言ってました",
+        "と聞いてます",
+        "と話してた",
+        "と書いてた",
+        "と言われてた",
+        "と連絡をいただいた",
+        "と連絡をくれた",
+        "と連絡が入った",
+        "と連絡をもらった",
+        "と返事をもらった",
+        "と聞いていた",
+        "と言っていました",
+        "とのことです",
+        "との話だった",
+        "と返事をいただきました",
+        "と連絡がありました",
+    ] {
+        check_layout_corrections(&[
+            (&format!("先方は表も見る{report}ので"), false),
+            (&format!("スマホでは表も崩れる{report}ので"), true),
+            (&format!("先方は表も見る{report}ので、資料は"), true),
+            (&format!("スマホでは表も崩れる{report}ので、投稿は"), false),
+        ]);
+    }
+}
+
+#[test]
+fn the_subject_of_an_existence_clause_distinguishes_a_report_from_a_display_issue() {
+    for subject in [
+        "不具合",
+        "問題",
+        "表示に問題",
+        "エラー",
+        "崩れ",
+        "文字化け",
+        "空白",
+        "誤差",
+        "警告",
+        "遅延",
+        "文字の欠け",
+        "列のずれ",
+    ] {
+        for ending in ["ある", "あります", "あった", "ありました"] {
+            let reason = format!("スマホでは表も開くと{subject}が{ending}ので");
+            check_layout_corrections(&[
+                (&reason, true),
+                (&format!("{reason}、投稿は"), false),
+                (&format!("{reason}、表は"), true),
+            ]);
+        }
+    }
+    check_layout_corrections(&[
+        ("スマホでは表も印刷すると余白があるので", true),
+        ("先方では表も貼ると不具合があったので", true),
+        ("スマホでは表を開くと崩れるので", true),
+        ("会場の画面では資料を開くと途切れると聞いたので", true),
+        ("スマホでは表を開くと崩れるので、投稿は", false),
+        ("スマホでは表を開くと聞いたので", false),
+        ("スマホでは表を開くと話が長くなるので", false),
+        ("スマホでは表を開くと問題があると聞いたので", true),
+        ("先方は表も見ると連絡があったので", false),
+        ("表も崩れると連絡があったので", true),
+        ("先方は表も見ると議事録にあったので", false),
+        ("先方は表も見ると担当者から回答があったので", false),
+    ]);
+}
+
+#[test]
+fn the_length_of_a_discussion_is_a_reason_to_change_the_post() {
+    check_layout_corrections(&[
+        ("先方は表も見ると話が早いので", false),
+        ("先方は表も見ると話がまとまるので", false),
+        ("表を貼ると話が長くなるので", false),
+        ("表を載せると話がややこしくなるので", false),
+        ("表を載せると話がややこしくなるので、表は", true),
+        ("表を貼ると話が長くなるので、投稿は", false),
+        ("先方では表も開くと話が見えなくなるので", true),
+        ("スマホでは表も開くと話の流れが見えないので", true),
+        ("文字が長いので", false),
+        ("文字が足りないので", false),
+        ("文字が少ないので", false),
+        ("文字が欠けるので", true),
+        ("文字が重なるので", true),
+        ("文字が長いので、表は", true),
+        ("文字が欠けるので、今回は投稿は", false),
     ]);
 }
 
