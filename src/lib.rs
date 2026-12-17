@@ -764,6 +764,7 @@ const ITEM_RECEIPT: &str = concat!(
     r"(?:受領|受付|受信|受理)(?:した|している))",
 );
 const WRITER: &str = r"(?:弊社|当社|私(?:たち)?|こちら)";
+const AFFILIATION: &str = r"(?:の[\p{Han}ァ-ヿ]+(?:さん|さま)?)*";
 
 /// Keep required work before an optional contact or a polite closing.
 fn has_reader_step(lead: &str, general_closing: bool) -> bool {
@@ -810,7 +811,13 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
         };
         let clause = bound.as_ref();
         let Some(object) = relative_object.captures_iter(clause).last() else {
-            return !other_actor.is_match(clause);
+            // が here belongs to the main action. In 弊社の担当が説明した
+            // 書類, the relative clause below leaves the reader's task intact.
+            static MEMBER: OnceLock<regex::Regex> = OnceLock::new();
+            let member = MEMBER.get_or_init(|| {
+                regex::Regex::new(&format!(r"\A{WRITER}{AFFILIATION}が")).expect("writer as actor")
+            });
+            return !other_actor.is_match(clause) && !member.is_match(clause);
         };
         let action = &clause[object.get(0).expect("whole object").end()..];
         // A place of receipt can govern the check itself. In
@@ -931,6 +938,7 @@ fn object_particle(context: &str) -> Option<regex::Match<'_>> {
 
 const GROUP_ADDRESS: &str = r"(?:皆|みな)(?:様|さま|さん)";
 const CUSTOMER_ADDRESS: &str = r"お客(?:様|さま)";
+const SERVICE_USER: &str = r"ご(?:利用|契約)中?の";
 
 fn addresses_readers(context: &str) -> bool {
     static READERS: OnceLock<regex::Regex> = OnceLock::new();
@@ -938,7 +946,7 @@ fn addresses_readers(context: &str) -> bool {
         .get_or_init(|| {
             regex::Regex::new(&format!(
                 r"(?x)(?:\A|の|を)(?:{GROUP_ADDRESS}[はもで]|各自[はもで]|あなた[はも])
-                    | (?:\A|を){CUSTOMER_ADDRESS}[はも] | (?:いただいた|頂いた)方[はも]",
+                    | (?:\A|を)(?:{SERVICE_USER})?{CUSTOMER_ADDRESS}[はも] | (?:いただいた|頂いた)方[はも]",
             ))
             .expect("explicit reader of a document")
         })
@@ -952,7 +960,7 @@ fn names_another_reader(object: &str) -> bool {
     TOPIC
         .get_or_init(|| {
             regex::Regex::new(&format!(
-                r"\A{WRITER}(?:でも|[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
+                r"\A{WRITER}{AFFILIATION}(?:でも|[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
             ))
             .expect("writer or third party as reader")
         })
@@ -978,8 +986,8 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
             r"(?x)
             (?P<sent>
                 配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
-                | {WRITER}から(?:の|{ITEM_RECEIPT})
-                | (?:{GROUP_ADDRESS}|各自|あなた|(?P<customer>{CUSTOMER_ADDRESS}))
+                | {WRITER}{AFFILIATION}から(?:の|{ITEM_RECEIPT})
+                | (?:{GROUP_ADDRESS}|各自|あなた|(?P<customer>(?:{SERVICE_USER})?{CUSTOMER_ADDRESS}))
                   (?:が{ITEM_RECEIPT}|(?:の(?:お?手元|ご?自宅))?に届いた)
                 | (?P<implicit>(?:お手元|ご自宅)に届いた)
             )
@@ -1058,11 +1066,12 @@ fn referenced_text(item: &str) -> bool {
     let head = item.rsplit('の').next().unwrap_or_default();
     // A referenced 表 can have a short name. Exclude surfaces,
     // announcements and representatives regardless of delivery method.
-    head == "記載"
+    matches!(head, "記載" | "票")
+        || head.ends_with("伝票")
         || head.ends_with("一覧")
-        || head
-            .strip_suffix('表')
-            .is_some_and(|stem| !matches!(stem, "地" | "裏") && !stem.ends_with(['発', '公', '代']))
+        || head.strip_suffix('表').is_some_and(|stem| {
+            !matches!(stem, "地" | "裏" | "意") && !stem.ends_with(['発', '公', '代'])
+        })
 }
 
 /// A sender can announce an event as easily as a document. Only a
@@ -1099,18 +1108,7 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         }
     }
 
-    // Test only the final event: 規約の改定 differs from 規約の改定箇所.
-    // A clause ending in 旨 reports a fact, whereas 趣旨 is a noun.
-    static EVENT: OnceLock<regex::Regex> = OnceLock::new();
-    let event = EVENT.get_or_init(|| {
-        regex::Regex::new(concat!(
-            r"(?:こと|[ぁ-ん]旨|延期|(?:\A|の)(?:変更|改定|改正|施行|差し替え|更新|取り下げ|",
-            r"再?提出|受理|受領|受け取り|送付|返送|配布|回収|破棄|",
-            r"公開|公表|発表|発売|実施|締結))\z",
-        ))
-        .expect("event concerning the material")
-    });
-    if event.is_match(subject) {
+    if describes_document_event(subject) {
         return false;
     }
     if is_material_reference(subject, reference.is_some()) {
@@ -1129,6 +1127,27 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     !subject.ends_with(['表', '部', '課', '局', '者', '長', '様', '氏'])
         && !subject.ends_with("さん")
         && !subject.ends_with("さま")
+}
+
+/// Only the last predicate governs the acknowledgment. 配布中止 is an
+/// event, while 配布中止に伴う変更箇所 still points to content to read.
+fn describes_document_event(subject: &str) -> bool {
+    static EVENT: OnceLock<regex::Regex> = OnceLock::new();
+    EVENT
+        .get_or_init(|| {
+            regex::Regex::new(concat!(
+                r"(?:こと|[ぁ-ん]旨|",
+                // Timing and status, including compounds such as 受付終了.
+                r"開始|終了|[廃中停]止|延期|遅延|撤回|解除|承認|",
+                // Handover, circulation and retrieval.
+                r"到着|提出|受理|受領|受け取り|送付|[発郵再返配]送|返却|配布|回収|破棄|",
+                // Operations on the document or its terms.
+                r"変更|改定|[改訂修]正|見直し|差し替え|更新|取り下げ|作成|発行|",
+                r"施行|適用|導入|公開|公表|発表|発売|実施|締結|値上げ)\z",
+            ))
+            .expect("event concerning the material")
+        })
+        .is_match(subject)
 }
 
 fn is_material_reference(item: &str, referenced: bool) -> bool {

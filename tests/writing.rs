@@ -2657,6 +2657,51 @@ fn leading_action_uses_the_referenced_noun_for_short_table_names() {
 }
 
 #[test]
+fn leading_action_checks_who_reads_after_a_handover() {
+    let end = "資料を読み、今後ともご協力をお願いします。";
+    for member in ["弊社の田中", "当社の開発室"] {
+        check_followup_actions(&[
+            (&format!("{member}は{end}"), 0),
+            (&format!("{member}が{end}"), 0),
+            (&format!("{member}から届いた{end}"), 1),
+            (&format!("{member}がまとめた{end}"), 1),
+            (&format!("{member}が説明した書類をお読みください。"), 1),
+        ]);
+    }
+    check_followup_actions(&[
+        (&format!("ご利用のお客様は{end}"), 1),
+        (&format!("ご利用のお客様が受け取った{end}"), 1),
+        (&format!("取引先のお客様が受け取った{end}"), 0),
+        ("下記の伝票をご理解のうえ、不明点はご連絡ください。", 1),
+        ("下記の意表をご理解のうえ、不明点はご連絡ください。", 0),
+        ("下記の投票をご理解のうえ、不明点はご連絡ください。", 0),
+    ]);
+}
+
+#[test]
+fn leading_action_distinguishes_processing_a_document_from_reading_the_result() {
+    let end = "をご理解のうえ、不明点はご連絡ください。";
+    for source in ["添付の", "下記の", "送付した"] {
+        for (event, field) in [
+            ("書類の返却", "書類の返却先"),
+            ("資料の配布中止", "資料の配布中止に伴う変更箇所"),
+            ("申込書の受付終了", "申込書の受付終了日"),
+            ("規約の適用開始", "規約の適用開始日"),
+            ("規約の見直し", "規約の見直し後の条文"),
+            ("見積書の再発行", "見積書の再発行手数料"),
+            ("見積書の金額の修正", "見積書の修正後の金額"),
+            ("資料の修正", "資料の修正箇所"),
+        ] {
+            check_followup_actions(&[
+                (&format!("{source}{event}{end}"), 0),
+                (&format!("{source}{field}{end}"), 1),
+            ]);
+        }
+        check_followup_actions(&[(&format!("{source}資料の修正をお願いします。"), 1)]);
+    }
+}
+
+#[test]
 fn leading_action_keeps_document_names_before_identifiers() {
     let end = "をご理解のうえ、不明点はご連絡ください。";
     for id in ["QT-42", "「G7」"] {
