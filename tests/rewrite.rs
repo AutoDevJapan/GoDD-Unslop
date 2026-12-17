@@ -2560,6 +2560,66 @@ fn rewrite_keeps_existing_mermaid_labels_when_the_user_specifies_terminology() {
 }
 
 #[test]
+fn rewrite_prompt_shares_the_skills_estimate_guidance() {
+    let request = json!({
+        "text": "受付リーダーで資料を開く処理を試作します。",
+        "context": {"document_type": "チーム向けの見積もり"}
+    });
+    let prompt = prepare(&request).unwrap();
+    let (guidance, _) = prompt.split_once("\n入力JSON:\n").unwrap();
+    let skill = godd_unslop::skill::nuance_guidance();
+    let estimate = skill
+        .split_once("### 図と表で見積もりを伝える\n")
+        .expect("the distributed Skill explains how to write an estimate")
+        .1
+        .split("\n### ")
+        .next()
+        .unwrap();
+    assert!(guidance.contains(estimate));
+    for rule in [
+        "並行できる工程は別々の箱",
+        "矢印に渡すもの",
+        "人数は推測しない",
+        "見積もりが変わる条件",
+        "図の作成や修正は呼び出し側",
+        "図を追加せず、既存の図のコードを保つ",
+        "通常の幅と狭い幅",
+    ] {
+        assert!(estimate.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn estimate_example_keeps_the_handoffs_and_visible_table_break() {
+    let example = include_str!("../docs/guide-examples/estimate.md");
+    let rendered = render_markdown(example);
+    assert!(rendered.contains("<code class=\"language-mermaid\">flowchart TB"));
+    assert!(rendered.contains("<td>形式</td><td>PDF"));
+    assert!(rendered.contains("。<br>画像も扱うなら"));
+    let request = json!({"text":example});
+    let revised = example.replace("確かめます。", "確認します。");
+    assert_ne!(example, revised);
+    assert_eq!(
+        finish(&request, &revised).unwrap()["rewritten_text"],
+        revised
+    );
+
+    for (before, after) in [
+        ("開く処理の<br/>実装・テスト", "開く処理の<br/>テスト"),
+        (r#"A -->|"試作を渡す"| C"#, r#"A -->|"試作を渡す"| D"#),
+        (r#"B -->|"サンプルを渡す"| C"#, ""),
+        ("検証担当が<br/>実機で確認", "開発担当が<br/>実機で確認"),
+        ("SAMPLE-104<br/>結果を記録", "結果を記録"),
+        ("C --> D", "D --> C"),
+        ("。<br>画像も扱うなら", "。画像も扱うなら"),
+    ] {
+        let changed = revised.replace(before, after);
+        assert_ne!(changed, revised, "{before}");
+        assert!(finish(&request, &changed).is_err(), "{before}");
+    }
+}
+
+#[test]
 fn rewrite_prompt_applies_the_skills_version_wording() {
     let prompt = prepare(&json!({"text":"設定を確認しました。"})).unwrap();
     let skill = godd_unslop::skill::CONTENT;
