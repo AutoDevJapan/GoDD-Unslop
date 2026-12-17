@@ -953,16 +953,16 @@ fn writer_is_topic(object: &str) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadingSource {
+enum ReadingSource<'a> {
     Unstated,
     Received,
-    Sent,
-    Attachment,
+    Sent(&'a str),
+    Attachment(&'a str),
 }
 
 /// Return the direction of transfer and the end of any relative clause
 /// naming the sender. A new object or addressee resets the earlier source.
-fn reading_source(object: &str) -> (ReadingSource, usize) {
+fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
     use ReadingSource::*;
     static SOURCE: OnceLock<regex::Regex> = OnceLock::new();
     let markers = SOURCE.get_or_init(|| {
@@ -985,10 +985,11 @@ fn reading_source(object: &str) -> (ReadingSource, usize) {
     let mut source = (Unstated, 0);
     for m in markers.captures_iter(object) {
         let marker = m.get(0).expect("whole source marker");
+        let subject = &object[marker.end()..];
         let role = if m.name("attachment").is_some() {
-            Attachment
+            Attachment(subject)
         } else if m.name("sent").is_some() {
-            Sent
+            Sent(subject)
         } else if m.name("received").is_some() {
             Received
         } else if m.name("owner").is_some() {
@@ -1001,7 +1002,8 @@ fn reading_source(object: &str) -> (ReadingSource, usize) {
         } else {
             Unstated
         };
-        let start = if matches!(role, Attachment | Sent) && marker.as_str().ends_with("した") {
+        let start = if matches!(role, Attachment(_) | Sent(_)) && marker.as_str().ends_with("した")
+        {
             marker.end()
         } else {
             0
@@ -1019,7 +1021,7 @@ fn names_reading_task(object: &str) -> bool {
 
 /// A sender can announce an event as easily as a document. Only a
 /// concrete reference (e.g. an attachment) establishes material by itself.
-fn asks_to_study(object: &str, source: ReadingSource) -> bool {
+fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
     let object = object.strip_suffix("の両方").unwrap_or(object);
     // The sender can refer to a fact about the attachment instead of
     // asking the recipient to study the attachment itself.
@@ -1030,14 +1032,22 @@ fn asks_to_study(object: &str, source: ReadingSource) -> bool {
         return false;
     }
 
-    // In a notice about an event, understanding concerns the event.
-    // An explicit request to read the notice uses the reading branch.
-    if let Some((topic, "通知" | "お知らせ" | "ご案内")) = object.rsplit_once('の') {
+    // 同封のご案内 points directly to a document. In 同封の休業のご案内
+    // the intervening topic still determines what the reader must understand.
+    let is_notice = |s: &str| matches!(s, "通知" | "お知らせ" | "ご案内");
+    if let ReadingSource::Attachment(subject) | ReadingSource::Sent(subject) = source
+        && is_notice(subject)
+    {
+        return true;
+    }
+    if let Some((topic, title)) = object.rsplit_once('の')
+        && is_notice(title)
+    {
         return named_material(topic);
     }
 
     // A reference to supplied material can introduce an unknown title.
-    source == ReadingSource::Attachment || named_material(object)
+    matches!(source, ReadingSource::Attachment(_)) || named_material(object)
 }
 
 fn named_material(object: &str) -> bool {

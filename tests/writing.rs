@@ -2428,6 +2428,19 @@ fn leading_action_keeps_the_qualification_of_a_reported_request() {
 }
 
 #[test]
+fn leading_action_distinguishes_a_notice_location_from_its_subject() {
+    for source in ["下記の", "同封の", "添付の", "別紙に記載の", "送付した"] {
+        for title in ["ご案内", "お知らせ", "通知"] {
+            let ending = "をご理解のうえ、不明点はご連絡ください。";
+            let document = format!("{source}{title}{ending}");
+            let event = format!("{source}交通規制の{title}{ending}");
+            let procedure = format!("{source}手順の{title}{ending}");
+            check_followup_actions(&[(&document, 1), (&event, 0), (&procedure, 1)]);
+        }
+    }
+}
+
+#[test]
 fn leading_action_distinguishes_sending_information_from_assigning_work() {
     for tail in [
         "先日ご案内した料金改定をご理解いただき、よろしくお願いいたします。",
