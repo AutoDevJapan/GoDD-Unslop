@@ -2560,6 +2560,84 @@ fn rewrite_keeps_existing_mermaid_labels_when_the_user_specifies_terminology() {
 }
 
 #[test]
+fn estimate_creation_steps_are_for_the_skill_not_the_rewrite_prompt() {
+    let skill = godd_unslop::skill::CONTENT.replace("\r\n", "\n");
+    let heading = "### 図と表で見積もりを伝える\n";
+    let estimate = skill
+        .split_once(heading)
+        .expect("the distributed Skill explains how to write an estimate")
+        .1
+        .split("\n##")
+        .next()
+        .unwrap();
+
+    for request in [
+        json!({"text":"設定を確認しました。"}),
+        json!({"text":"昨日の見積もりを経理に送りました。"}),
+        json!({"text":include_str!("../docs/guide-examples/estimate.md"),
+               "context":{"document_type":"チーム向けの見積もり"}}),
+        json!({"text":"見積もりは届きました。","question":"見積もりは届きましたか。"}),
+    ] {
+        let prompt = prepare(&request).unwrap();
+        let (guidance, _) = prompt.split_once("\n入力JSON:\n").unwrap();
+        assert!(!guidance.contains(heading));
+        assert!(!guidance.contains("並行できる工程は別々の箱"));
+        assert!(!guidance.contains("投稿先のプレビュー"));
+        assert!(guidance.contains("既存の図のコードもそのまま残す"));
+    }
+
+    for rule in [
+        "見積もりの作成を頼まれたときだけ",
+        "見積もりに触れるだけの原稿は元の構成を保ち",
+        "並行できる工程は別々の箱",
+        "矢印に渡すもの",
+        "人数は推測しない",
+        "見積もりが変わる条件",
+        "図の作成や修正は呼び出し側",
+        "図が増えていないか",
+        "呼び出し側は投稿先のプレビュー",
+        "通常の幅と狭い幅",
+    ] {
+        assert!(estimate.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn estimate_example_keeps_the_handoffs_and_visible_table_break() {
+    let example = include_str!("../docs/guide-examples/estimate.md");
+    let rendered = render_markdown(example);
+    assert!(rendered.contains("<code class=\"language-mermaid\">flowchart TB"));
+    assert!(rendered.contains("<th>条件</th>"));
+    assert!(rendered.contains("<td>形式</td><td>PDF"));
+    assert!(rendered.contains("。<br>画像も扱うなら"));
+    assert!(rendered.contains("<td>機種</td><td>機種ごとに<br>全形式"));
+    let request = json!({"text":example});
+    let revised = example.replace("確かめます。", "確認します。");
+    assert_ne!(example, revised);
+    assert_eq!(
+        finish(&request, &revised).unwrap()["rewritten_text"],
+        revised
+    );
+
+    for (before, after) in [
+        ("開く処理の<br/>実装・テスト", "開く処理の<br/>テスト"),
+        (r#"A -->|"試作を渡す"| C"#, r#"A -->|"試作を渡す"| D"#),
+        (r#"B -->|"サンプルを渡す"| C"#, ""),
+        ("検証担当が<br/>実機で確認", "開発担当が<br/>実機で確認"),
+        ("SAMPLE-104<br/>結果を記録", "結果を記録"),
+        ("C --> D", "D --> C"),
+        ("印刷テストの<br>資料", "印刷テストの資料"),
+        ("。<br>画像も扱うなら", "。画像も扱うなら"),
+        ("画像も扱うなら、<br>写真", "画像も扱うなら、写真"),
+        ("機種ごとに<br>全形式", "機種ごとに全形式"),
+    ] {
+        let changed = revised.replace(before, after);
+        assert_ne!(changed, revised, "{before}");
+        assert!(finish(&request, &changed).is_err(), "{before}");
+    }
+}
+
+#[test]
 fn rewrite_prompt_applies_the_skills_version_wording() {
     let prompt = prepare(&json!({"text":"設定を確認しました。"})).unwrap();
     let skill = godd_unslop::skill::CONTENT;
