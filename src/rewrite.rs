@@ -1712,7 +1712,7 @@ fn refers_to_post(lead: &str) -> bool {
 // Both predicates and relative clauses can contain a finite verb. A plan
 // or inference can follow it before a copula (見る予定なので) or の (見る予定の表).
 const MATERIAL_VERB_END: &str = concat!(
-    r"(?:[うぐつぬぶむる]|\p{Han}く|[^で]す|[\p{Han}っいえてしきけげせめれべ]た|[んい]だ|",
+    r"(?:[うぐつぬぶむる]|\p{Han}く|[^で]す|[\p{Han}っいえてしじきけげせめりれべ]た|[んい]だ|",
     r"[^く]ない|たい|ません|[欲ほ]しい)",
 );
 const NOMINAL_SUFFIX: &str = r"(?:\p{Han}+\p{Hiragana}*|\p{Hiragana}+)";
@@ -1721,7 +1721,24 @@ const NOMINAL_SUFFIX: &str = r"(?:\p{Han}+\p{Hiragana}*|\p{Hiragana}+)";
 enum MaterialLead<'a> {
     Topic,
     Setting,
+    Participants,
     Actor(&'a str),
+}
+
+impl MaterialLead<'_> {
+    fn is_setting(self) -> bool {
+        matches!(self, Self::Setting | Self::Participants)
+    }
+
+    // A meeting supplies an audience for a scheduled handout. A broadcast
+    // of the meeting's own record may just describe the output. In that
+    // case look for an explicit recipient before assuming use by readers.
+    fn implies_audience(self, noun: &str, stem: &str, scheduled: bool) -> bool {
+        if stem.ends_with('信') {
+            return self == Self::Participants && !noun.ends_with('録');
+        }
+        self == Self::Participants || (self == Self::Setting && !scheduled)
+    }
 }
 
 fn adverbial_topic(text: &str) -> bool {
@@ -1752,7 +1769,17 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
         ))
         .expect("a predicate modifying an attachment")
     });
+    // A display can be topicalized directly (端末は) or with a locative (端末では).
+    static MEDIUM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:端末|画面|機器|環境|表示|紙面|モニター?|スマホ)\z")
+            .expect("presentation medium")
+    });
+    static PARTICIPANTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:[当先両]方|[社部署課班員者客会]|さん|様|チーム|相手先|会議)\z")
+            .expect("group or event")
+    });
     let mut start = 0;
+    let mut setting = MaterialLead::Topic;
     let mut in_modifier = false;
     for (at, marker) in before.match_indices(['は', 'が', 'も']) {
         let subject = &before[start..at];
@@ -1760,9 +1787,14 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
             continue;
         }
         let modifier = &before[at + marker.len()..];
-        if marker != "が" && adverbial_topic(subject) {
+        if marker != "が" && (adverbial_topic(subject) || MEDIUM.is_match(subject)) {
             // A new clause begins after the setting. In 学生が使う端末では講師が,
             // 講師 acts on the material.
+            setting = if PARTICIPANTS.is_match(subject.trim_end_matches(['で', 'に'])) {
+                MaterialLead::Participants
+            } else {
+                MaterialLead::Setting
+            };
             start = at + marker.len();
             in_modifier = false;
             continue;
@@ -1784,10 +1816,10 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
             return MaterialLead::Actor(subject);
         }
     }
-    if start != 0 && !in_modifier && !RELATIVE.is_match(&before[start..]) {
-        MaterialLead::Setting
-    } else {
+    if in_modifier || RELATIVE.is_match(&before[start..]) {
         MaterialLead::Topic
+    } else {
+        setting
     }
 }
 
@@ -1798,6 +1830,7 @@ enum MaterialPredicate {
     Passive,
     State,
     NeedsActor,
+    NeedsParticipant,
 }
 
 // A change in an attribute, or loss of content, can occur without
@@ -1815,7 +1848,8 @@ fn verbal_noun_role(stem: &str, ending: &str, audience: bool) -> MaterialPredica
     // Delivery implies use by the audience. Printing alone only tells us
     // the medium. Keep this distinction even with a passive ending.
     static DELIVERY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:[配交][布付]|[公掲][示載]|共[有用])\z").expect("dissemination")
+        Regex::new(r"(?:[配送][信付]|配布|交付|[公掲提]示|[回供]覧|掲載|共[有用])\z")
+            .expect("dissemination")
     });
     if ending.starts_with("させ") {
         // A causative supplies the operator even for a change of state.
@@ -1896,29 +1930,39 @@ fn native_predicate(clause: &str) -> MaterialPredicate {
         let ru = godan_end(['ら', 'り', 'る'], "っ[たて]");
         let u = godan_end(['わ', 'い', 'う'], "っ[たて]");
         // A compound verb inflects on its last component (並べ + 替える).
-        // A matching ending alone cannot distinguish 届く from 書く.
+        // Inflection alone cannot tell whether a table is the object of
+        // 書く or the subject of 動く. Keep weaker matches for the caller.
         let compound = r"(?:\p{Han}[いきぎしちびみりけべ]|見)\p{Han}";
         Regex::new(&format!(
             r"(?x)(?:
-                (?P<result>[届続傾]{ku}|並{bu}|[見消増]え{vowel})
+                (?P<result>[届続傾]{ku}|[並飛]{bu}|[見消増]え{vowel}
+                    |[残映がまわ]{ru}|[歪縮滲霞]{mu})
                 | {compound}(?:{ku}|{gu}|{bu}|{mu}|{ru}|{u}|(?:[けげせべめえ]|わせ)(?:られ)?{vowel})
                 | (?:\p{{Han}}[みき]|受け|持ち|見)\p{{Han}}{su}
                 | 読{mu} | [使扱]{u} | [貼送配]{ru}
-                | \p{{Han}}(?:{ku}|{tsu}|{bu})
-                | (?:見|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
-                | (?:\A|[がにでと])\p{{Han}}{{1,2}}{su} | にする | たい | [欲ほ]しい
+                | [書描開置]{ku} | [持保]{tsu} | [選運]{bu}
+                | (?:見|用い|\p{{Han}}[じり]|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
+                | (?:\A|[がにでとを])\p{{Han}}{{1,2}}{su} | \p{{Han}}か{su}
+                | にする | たい | [欲ほ]しい
+                | (?P<implicit>(?:\A|[をにでと])(?:\p{{Han}}(?:か?{ru}|{mu}|{u})|\p{{Hiragana}}{{2,}}{u}))
             )\z"
         ))
         .expect("material verb forms")
     });
     match FORMS.captures(clause) {
         Some(c) if c.name("result").is_some() => MaterialPredicate::State,
+        Some(c) if c.name("implicit").is_some() => MaterialPredicate::NeedsParticipant,
         Some(_) => MaterialPredicate::Use,
         None => MaterialPredicate::NeedsActor,
     }
 }
 
-fn material_predicate(clause: &str, lead: MaterialLead<'_>, scheduled: bool) -> MaterialPredicate {
+fn material_predicate(
+    clause: &str,
+    lead: MaterialLead<'_>,
+    noun: &str,
+    scheduled: bool,
+) -> MaterialPredicate {
     use MaterialPredicate::*;
     let clause = without_auxiliary(clause);
     static SURU: LazyLock<Regex> = LazyLock::new(|| {
@@ -1939,11 +1983,10 @@ fn material_predicate(clause: &str, lead: MaterialLead<'_>, scheduled: bool) -> 
                 .is_some_and(|(s, _)| !adverbial_topic(s));
         // In 会議では表も参加者に確認される, the participants supply the
         // reader. A competing personal topic keeps the passive reading.
-        if agent && lead != MaterialLead::Setting {
+        if agent && !lead.is_setting() {
             return State;
         }
-        // A scheduled delivery alone does not identify a recipient.
-        let audience = agent || (lead == MaterialLead::Setting && !scheduled);
+        let audience = agent || lead.implies_audience(noun, &verb[1], scheduled);
         return verbal_noun_role(&verb[1], &verb[2], audience);
     }
 
@@ -1971,12 +2014,13 @@ fn material_predicate(clause: &str, lead: MaterialLead<'_>, scheduled: bool) -> 
 /// A material can be the topic of the correction or an object of a
 /// separate reason. A setting or a subject after the noun (文字が重なる)
 /// requires evidence of an actual use before cancelling a split.
-fn material_is_topic(before: &str, tail: &str) -> bool {
+fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
     let Some(reason) = tail.strip_prefix(['は', 'も', 'が']) else {
         return true;
     };
+    let lead = material_lead(before);
     let Some(clause) = reason_predicate(reason) else {
-        return !tail.starts_with('が');
+        return !tail.starts_with('が') || lead.is_setting();
     };
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"([\p{Han}ァ-ヿ]+(?:さん|さま)?)が").expect("subject after the material")
@@ -1984,13 +2028,12 @@ fn material_is_topic(before: &str, tail: &str) -> bool {
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:\p{Han}[長員者師官役]|さん|さま|先生|様|氏)\z").expect("personal title")
     });
-    let lead = material_lead(before);
     let scheduled = reason[clause.len()..].starts_with("予定");
-    let predicate = material_predicate(clause, lead, scheduled);
-    // が names a subject, not necessarily a topic. Carry it across the
-    // comma only for a state in context, as in 端末では表が崩れるので.
+    let predicate = material_predicate(clause, lead, noun, scheduled);
+    // In 端末では表が崩れる the table itself is the subject. A separate
+    // action on the material needs evidence beyond this が.
     if tail.starts_with('が') {
-        return lead == MaterialLead::Setting && predicate == MaterialPredicate::State;
+        return lead.is_setting() && predicate != MaterialPredicate::Use;
     }
     // In 表は部長が確認する the table remains the explicit topic, even
     // if the later verb is honorific. 表も can mark an additional object.
@@ -2010,8 +2053,13 @@ fn material_is_topic(before: &str, tail: &str) -> bool {
         MaterialPredicate::State => false,
         MaterialPredicate::Need => actor.is_some() || before.ends_with("には"),
         MaterialPredicate::Passive => has_title,
-        predicate if later.is_some() || lead == MaterialLead::Setting => {
-            tail.starts_with('も') && (has_title || predicate == MaterialPredicate::Use)
+        predicate if later.is_some() || lead.is_setting() => {
+            // A later subject replaces the implicit participants. For
+            // example, 枠が動く describes a part of the table.
+            let implied = predicate == MaterialPredicate::NeedsParticipant
+                && later.is_none()
+                && lead == MaterialLead::Participants;
+            tail.starts_with('も') && (has_title || implied || predicate == MaterialPredicate::Use)
         }
         _ => actor.is_some(),
     };
@@ -2020,7 +2068,7 @@ fn material_is_topic(before: &str, tail: &str) -> bool {
 
 fn layout_object(before: &str, noun: &str, after: &str) -> bool {
     let after = after.trim_start_matches(['」', '』', '”']);
-    if !material_is_topic(before, after) {
+    if !material_is_topic(before, noun, after) {
         return false;
     }
     // Compounds keep their head noun by default. Exclude unrelated
