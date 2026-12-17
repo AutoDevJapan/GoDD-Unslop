@@ -1145,6 +1145,43 @@ fn a_reason_can_describe_the_reader_or_the_material_to_keep_together() {
 }
 
 #[test]
+fn the_same_material_can_be_the_object_of_an_action_or_the_subject_of_a_description() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut failures = Vec::new();
+    for (topic, action, state) in [
+        ("先方では表も", "見るので", "崩れるので"),
+        ("営業チームでは画像も", "見るので", "小さくなるので"),
+        ("会議では表も", "映すので", "横に広がるので"),
+        ("明日は表も", "確認するので", "ずれるので"),
+        ("来週は資料も", "印刷するので", "印刷されるので"),
+        ("部長は資料も", "ご覧になるので", "二段になるので"),
+        ("先方は表も", "必要になるので", "細かくなるので"),
+        ("上司は表も", "気になるので", "読みにくくなるので"),
+        ("先方は表も", "担当者が確認するので", "罫線が消えるので"),
+        ("先方は資料も", "メンバーが読むので", "文字が重なるので"),
+        (
+            "先方は表も",
+            "見るとのことなので",
+            "小さくなるとのことなので",
+        ),
+        ("社長は表も", "確認されるので", "事務局に確認されるので"),
+    ] {
+        for (predicate, allow_split) in [(action, false), (state, true)] {
+            let reason = format!("{topic}{predicate}");
+            request["context"]["situation"] = json!(format!(
+                "親投稿とスレッド返信に分けてください。{reason}、分けないでください。"
+            ));
+            if finish(&request, split).is_ok() != allow_split {
+                failures.push(reason);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(
