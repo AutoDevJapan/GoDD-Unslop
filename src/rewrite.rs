@@ -2028,7 +2028,7 @@ enum Consequence {
 }
 
 impl Consequence {
-    fn classify(text: &str, lead: MaterialLead<'_>) -> Self {
+    fn classify(condition: &str, text: &str, lead: MaterialLead<'_>) -> Self {
         let screen = lead == MaterialLead::Medium;
         let reader = matches!(
             lead,
@@ -2040,6 +2040,18 @@ impl Consequence {
         });
         static REACTION: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:感|効果|意味|利点|メリット|価値)\z").expect("benefit to a reader")
+        });
+        static READING: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:見(?:る|ない)|読(?:む|まない)|確認(?:する|しない)|\Aない)\z")
+                .expect("consulting or lacking the material")
+        });
+        static INSIGHT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:(?:\A|の)先|状況|全体像?|意図|背景|見通し|展開|動向|見込み|流れ|違い|差異|論点|課題|方針)\z")
+                .expect("what a reader can infer")
+        });
+        static PERCEPTION: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A(?:よく|はっきり)?(?:読め|見え|立つ|立った|[わ分]か)")
+                .expect("perception or understanding")
         });
         let Some((subject, predicate)) = text.split_once('が') else {
             return if screen && display_effect(text, screen) {
@@ -2053,6 +2065,17 @@ impl Consequence {
             || subject.ends_with('な') && predicate.starts_with('ら')
         {
             return Self::ImplicitSubject;
+        }
+        // A reader can infer 状況 even when the actor is omitted. Keep
+        // 先 distinct from 連絡先. Opening a view can hide the actual
+        // conversation, whereas 見ないと話が見えない describes understanding.
+        let reading = READING.is_match(condition);
+        if !screen
+            && (reader || reading)
+            && PERCEPTION.is_match(predicate)
+            && (INSIGHT.is_match(subject) || (reading && subject == "話"))
+        {
+            return Self::Discussion;
         }
         // The operation measured by 時間 takes precedence over the medium:
         // 判断に時間がかかる and 表示に時間がかかる can both occur on a phone.
@@ -2106,13 +2129,22 @@ fn display_effect(text: &str, screen: bool) -> bool {
 // or be stated directly (長い). They do not describe glyph size.
 fn text_amount(predicate: &str) -> bool {
     static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?:(?:多|少な|長|短)(?:い|かった|くな(?:る|った|ります)|[す過]ぎ(?:る|た|ます))|",
-            r"足り(?:ない|なかった|ません|なくなる)|不足(?:する)?|増え(?:る|た|ます)|減(?:る|ります|った))\z"
+        // without_auxiliary retains て. Match the same なる / 減る
+        // inflection in 長くなっている, 足りなくなってしまう and 減ってきた.
+        let excess = format!(r"[す過]ぎ(?:[るたて]|{POLITE_END})");
+        let change = format!(r"(?:る|っ[たて]|り(?:{POLITE_END}|{excess}))");
+        Regex::new(&format!(
+            r"(?x)(?:
+                (?:多|少な|長|短)(?:い|かった|くな{change}|{excess})
+                | 足り(?:ない|なかった|ません|なくな{change}|ていない)
+                | 不足(?:する|し[たて])? | 増え(?:[るたて]|{POLITE_END}|{excess}) | 減{change}
+            )\z"
         ))
         .expect("amount of text")
     });
-    AMOUNT.is_match(predicate)
+    let (main, _) = without_auxiliary(predicate);
+    // An actual result after て (増えすぎて崩れる) still governs the request.
+    AMOUNT.is_match(main) || (main != predicate && AMOUNT.is_match(predicate))
 }
 
 fn reason_predicate<'a>(reason: &'a str, lead: MaterialLead<'_>) -> Option<ReasonPredicate<'a>> {
@@ -2143,7 +2175,7 @@ fn reason_predicate<'a>(reason: &'a str, lead: MaterialLead<'_>) -> Option<Reaso
             "と" => {
                 companion = !ends_predicate(left);
                 if !companion {
-                    let role = Consequence::classify(&body[link.end()..], lead);
+                    let role = Consequence::classify(left, &body[link.end()..], lead);
                     if role != Consequence::ImplicitSubject {
                         start = link.end();
                     }

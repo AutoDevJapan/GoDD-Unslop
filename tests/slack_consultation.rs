@@ -1980,6 +1980,93 @@ fn the_last_effect_distinguishes_text_volume_from_display_damage() {
 }
 
 #[test]
+fn understanding_a_situation_is_distinct_from_reading_the_screen() {
+    check_layout_corrections(&[
+        ("部長は表も見ると先が見えるので", false),
+        ("先方は表も見ないと話が見えないので", false),
+        ("先方は表もないと話が見えないので", false),
+        ("先方は表も見ると全体像が見えるので", false),
+        ("先方は表も見ると流れが見えるので", false),
+        ("先方は表も一緒に見ると違いが見えるので", false),
+        ("表も一緒に見ると違いが見えるので", false),
+        ("先方では表も開くと話が見えなくなるので", true),
+        ("スマホでは表も開くと話の流れが見えないので", true),
+        ("先方は表も見ないと話が見えないので、表は", true),
+        ("部長は表も見ると文字が読めないので", true),
+        ("部長は表も見ると連絡先が見えるので", true),
+        ("スマホでは表も開くと先が見えないので", true),
+        ("先方は図も見ると状況が読めると聞いたので", false),
+    ]);
+    for (insight, display) in [
+        (
+            "部長は表も見ると状況が読める",
+            "スマホでは表も開くと文字が読めない",
+        ),
+        (
+            "先方は表も見ると先が見える",
+            "先方の画面では表も開くと先頭が見えない",
+        ),
+        (
+            "担当者は資料も見ると意図が読める",
+            "画面では表も開くと説明が読めない",
+        ),
+        (
+            "部長は表も見ると全体像が見える",
+            "端末では表も開くと全体が見えない",
+        ),
+    ] {
+        check_layout_corrections(&[
+            (&format!("{insight}ので"), false),
+            (&format!("{display}ので"), true),
+            (&format!("{insight}ので、表は"), true),
+            (&format!("{display}ので、投稿は"), false),
+        ]);
+    }
+}
+
+#[test]
+fn an_auxiliary_preserves_text_amount_but_a_later_display_problem_takes_priority() {
+    for amount in [
+        "長くなってしまう",
+        "短くなってしまう",
+        "少なくなってしまう",
+        "足りなくなってしまう",
+        "増えてしまう",
+        "減ってしまう",
+        "長くなっている",
+        "増えている",
+        "多くなってきた",
+        "増えてきた",
+        "減ってきた",
+        "長くなりすぎる",
+        "多くなりすぎる",
+        "増えすぎる",
+        "短くなってきた",
+        "足りなくなってしまいました",
+        "増え過ぎています",
+    ] {
+        check_layout_corrections(&[
+            (&format!("文字が{amount}ので"), false),
+            (&format!("表を貼ると文字が{amount}ので"), false),
+            (&format!("文字が{amount}ので、表は"), true),
+            (&format!("表を貼ると文字が{amount}ので、投稿は"), false),
+        ]);
+    }
+    check_layout_corrections(&[
+        ("文字が長くなりそうなので", false),
+        ("文字が足りていないので", false),
+        ("文字が長くなってしまっているので", false),
+        ("スマホでは文字が長くなりすぎて見切れるので", true),
+        ("スマホでは文字が増えすぎて欠けてしまうので", true),
+        ("スマホでは表を貼ると文字が多すぎて崩れるので", true),
+        (
+            "スマホでは表を貼ると文字が多すぎて崩れるので、投稿は",
+            false,
+        ),
+    ]);
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(
