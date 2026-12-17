@@ -759,7 +759,7 @@ fn asks_only_on_condition(sentence: &str) -> bool {
 }
 
 /// Keep required work before an optional contact or a polite closing.
-fn has_reader_step(lead: &str, continuing_support: bool) -> bool {
+fn has_reader_step(lead: &str, general_closing: bool) -> bool {
     static OTHER_ACTOR: OnceLock<regex::Regex> = OnceLock::new();
     static RELATIVE_OBJECT: OnceLock<regex::Regex> = OnceLock::new();
     let other_actor = OTHER_ACTOR.get_or_init(|| {
@@ -786,7 +786,7 @@ fn has_reader_step(lead: &str, continuing_support: bool) -> bool {
             r"(?P<verb>\p{Han}[うぐすぬぶむるた]|[書描置引届聞続動働開解抜付築]く|[待持立]つ|",
             r"[いきぎしちっえけげせてでべめれ]た|[いん]だ|",
             r"したい|[すてでいえけげせべめれ]る)",
-            r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の]+を",
+            r"(?:[一二三四五六七八九]つの)?(?:\p{Han}+(?:しい|い|な))?[\p{Han}ァ-ヿA-Za-z0-9の-]+を",
         ))
         .expect("modified object before a request")
     });
@@ -799,7 +799,7 @@ fn has_reader_step(lead: &str, continuing_support: bool) -> bool {
         .expect("verb describing custody of an item")
     });
     lead.split(RECEIPT_COMMAS).map(str::trim).any(|clause| {
-        let Some(bound) = reader_clause(clause, continuing_support) else {
+        let Some(bound) = reader_clause(clause, general_closing) else {
             return false;
         };
         let clause = bound.as_ref();
@@ -827,7 +827,7 @@ fn has_reader_step(lead: &str, continuing_support: bool) -> bool {
 
 /// Keep a concrete request before a courtesy, excluding a trailing
 /// condition such as 不明点があれば even when there is no comma.
-fn reader_clause(clause: &str, continuing_support: bool) -> Option<Cow<'_, str>> {
+fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
     static READER_STEP: OnceLock<regex::Regex> = OnceLock::new();
     let step = READER_STEP.get_or_init(|| {
         regex::Regex::new(concat!(
@@ -839,7 +839,7 @@ fn reader_clause(clause: &str, continuing_support: bool) -> Option<Cow<'_, str>>
     });
     let action = step.captures(clause)?.get(1)?;
     // 先日は dates the action, while 先日の資料 dates only the document.
-    if continuing_support
+    if general_closing
         && (clause.ends_with("いただき") || clause.ends_with("くださり"))
         && ["先日", "昨日", "前回", "先週"].iter().any(|past| {
             clause
@@ -851,7 +851,13 @@ fn reader_clause(clause: &str, continuing_support: bool) -> Option<Cow<'_, str>>
     }
     let bare_reading = matches!(action.as_str(), "読み" | "読んで");
     let context = if bare_reading {
-        &clause[..action.start()]
+        let context = &clause[..action.start()];
+        // A named reader outranks the source of the item, regardless of
+        // whether 各自で precedes or follows the object.
+        if addresses_readers(context) {
+            return Some(Cow::Borrowed(&clause[action.start()..]));
+        }
+        context
     } else if let Some(found) = acknowledgment(&clause[..action.end()]) {
         let object = &clause[..found.start()];
         if found.as_str().contains("配慮") {
@@ -868,15 +874,19 @@ fn reader_clause(clause: &str, continuing_support: bool) -> Option<Cow<'_, str>>
     };
 
     let Some(particle) = object_particle(context) else {
-        return (bare_reading && !continuing_support).then_some(Cow::Borrowed(clause));
+        return (bare_reading && !general_closing).then_some(Cow::Borrowed(clause));
     };
     let object = &context[..particle.start()];
     let source = reading_source(object);
     let supplied = source.as_ref().and_then(|c| c.name("supplied"));
     if bare_reading {
-        // いただいた資料を読み reports the writer's action. お読みいただき
-        // directly addresses the reader and never enters this branch.
-        if source.is_some_and(|c| c.name("received").is_some()) {
+        // 読み can describe what the writer did. An explicit request such
+        // as お読みいただき never enters this branch. A sign-off does not
+        // supply the missing actor or turn a report into an instruction.
+        let mandatory = object.starts_with("必ず") || context[particle.end()..].starts_with("必ず");
+        let received = source.is_some_and(|c| c.name("received").is_some());
+        let implied = !general_closing || supplied.is_some() || asks_to_study(object, false);
+        if !mandatory && (received || !implied) {
             return None;
         }
     } else if !asks_to_study(object, supplied.is_some()) {
@@ -915,6 +925,18 @@ fn object_particle(context: &str) -> Option<regex::Match<'_>> {
     (!object.is_empty() && !object.ends_with(['と', 'を', 'が', 'は', 'に'])).then_some(particle)
 }
 
+fn addresses_readers(context: &str) -> bool {
+    static READERS: OnceLock<regex::Regex> = OnceLock::new();
+    READERS
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?:\A|の|を)(?:皆(?:様|さま|さん)[はもで]|各自[はもで]|あなた[はも])",
+            )
+            .expect("explicit reader of a document")
+        })
+        .is_match(context)
+}
+
 /// The nearest modifier determines the direction of delivery. An intervening
 /// object or addressee (回答いただいた方も…) ends the earlier modifier's scope.
 fn reading_source(object: &str) -> Option<regex::Captures<'_>> {
@@ -922,9 +944,10 @@ fn reading_source(object: &str) -> Option<regex::Captures<'_>> {
     SOURCE
         .get_or_init(|| {
             regex::Regex::new(concat!(
-                r"(?P<received>いただいた|くださった|寄せられた|",
+                r"(?P<received>いただいた|頂いた|くださった|寄せられた|から届いた|",
                 r"(?:皆(?:様|さま|さん)|お客様)の|(?:様|さま|さん)(?:から|より))|",
-                r"(?P<supplied>(?:添付|同封|配布|記載|掲載)(?:した|された|の)|お送りした|別添の|下記の)|",
+                r"(?P<supplied>(?:添付|同封|配布|記載|掲載)(?:した|された|の)|",
+                r"(?:お送り|ご案内|送付|共有)した|(?:こちら|当社|弊社|私(?:たち)?)からの|別添の|下記の)|",
                 r"を|(?:方|者|様|さま|さん)[はもが]",
             ))
             .expect("source of reading material or change of topic")
@@ -956,7 +979,8 @@ fn asks_to_study(object: &str, supplied: bool) -> bool {
         regex::Regex::new(concat!(
             r"(?:書|誌|\p{Han}{2}図|資料|書類|別紙|内容|案内|説明|仕様|手順|手引き|方法|\p{Han}[ぁ-ん&&[^の]]+方|",
             r"手続き?(?:の流れ)?|心得|注意|(?:変更|注意)点|規[約則定程]|約款|条[件項文]|",
-            r"事項|[方指]針|要[項件領綱]|リスト|ガイドライン|マニュアル|ルール|ポリシー)\z",
+            r"事項|[方指]針|要[項件領綱]|リスト|ガイド(?:ライン)?|マニュアル|ルール|ポリシー|",
+            r"はがき|書き|ブック|ページ|よくあるご?質問|FAQ)\z",
         ))
         .expect("material supplied or instructions to follow")
     })
@@ -980,7 +1004,7 @@ fn is_sign_off(sentence: &str) -> bool {
     static COURTESY: OnceLock<regex::Regex> = OnceLock::new();
     let closing = CLOSING.get_or_init(|| {
         regex::Regex::new(
-            r"(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します|申し上げます)\z",
+            r"(?:今後と?も|これからも|引き続き)?(?:よろしく|宜しく)\s*お願い(?:します|いたします|致します|申し上げます)\z",
         )
         .expect("closing salutation")
     });
@@ -1025,11 +1049,14 @@ fn is_sign_off(sentence: &str) -> bool {
     lead.split(RECEIPT_COMMAS)
         .flat_map(str::split_whitespace)
         .all(|phrase| {
+            let verb = phrase.strip_suffix("いただき").unwrap_or(phrase);
             acknowledgment(phrase).is_some()
+                || verb.ends_with("読み")
+                || verb.ends_with("読んで")
                 || courtesy.is_match(phrase)
                     && (writer_work.is_match(phrase) || !named_task.is_match(phrase))
         })
-        && !has_reader_step(lead, false)
+        && !has_reader_step(lead, true)
 }
 
 /// Asking the reader to accept or disregard a change leaves no task.
@@ -1041,9 +1068,9 @@ fn asks_for_acceptance(sentence: &str) -> bool {
                 r"(?:放念|安心|了承|承知おき|容赦|理解|許し|自愛|愛顧|引き立て|鞭撻|",
                 r"(?P<task>(?:アンケート(?:調査)?|記入|回答|提出|入力|返送)(?:への|に|の)\s*)?",
                 r"ご理解(?:と|・|、|及び)?ご協力|",
-                r"(?P<continued>(?:今後とも|引き続き)ご協力)|",
+                r"(?P<continued>(?:今後と?も|これからも|引き続き)ご(?:協力|支援))|",
                 r"\A(?:何卒|どうぞ|引き続き|今後とも)*(?:格別の|特段の)?ご配慮(?:の(?:ほど|程)|を?賜りますよう)|",
-                r"(?:今後とも|引き続き|変わらぬ|日頃の)ご支援)",
+                r"(?:変わらぬ|日頃の)ご支援)",
                 r"(?:の(?:ほど|程)?|を)?[、，,\s]*(?:ください|下さい|",
                 r"(?:(?:ください|いただき|賜り)ますよう[、，,\s]*)?",
                 r"(?:(?:何卒|どうぞ)[、，,\s]*)?(?:よろしく|宜しく)?",
