@@ -1204,6 +1204,81 @@ fn the_same_material_can_be_the_object_of_an_action_or_the_subject_of_a_descript
 }
 
 #[test]
+fn inflection_keeps_the_role_of_the_material_in_a_reason() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut failures = Vec::new();
+    for (topic, allow_split, predicates) in [
+        ("先方では表も", false, ["書く", "書いている", "書きます"]),
+        ("先方では表も", false, ["開く", "開いている", "開きます"]),
+        (
+            "先方では資料も",
+            false,
+            ["持つ", "持っていく", "持っていきます"],
+        ),
+        ("先方では資料も", false, ["覚える", "確かめる", "選ぶ"]),
+        (
+            "現場では表も",
+            false,
+            ["並べ替える", "印刷いたします", "確認させていただく"],
+        ),
+        (
+            "会議では表も",
+            false,
+            ["参加者に確認される", "配布される", "共有される"],
+        ),
+        (
+            "会議では表も",
+            true,
+            ["印刷される", "投影される", "拡大される"],
+        ),
+        (
+            "古い端末では表も",
+            true,
+            ["破綻する", "崩れています", "見えなくなる"],
+        ),
+        (
+            "講習会では表も",
+            true,
+            ["印刷される", "印刷された", "印刷されます"],
+        ),
+        (
+            "講習会では表も",
+            false,
+            ["配布される", "共有された", "掲示されます"],
+        ),
+        (
+            "訪問先では資料も",
+            false,
+            ["持ってくる", "持ってきている", "持っていきました"],
+        ),
+        (
+            "手元では表も",
+            false,
+            ["回転させる", "回転させた", "回転させています"],
+        ),
+        (
+            "手元では表も",
+            true,
+            ["回転する", "回転した", "回転しています"],
+        ),
+        ("スマホでは表が", true, ["崩れる", "崩れた", "崩れています"]),
+    ] {
+        for predicate in predicates {
+            let reason = format!("{topic}{predicate}ので");
+            request["context"]["situation"] = json!(format!(
+                "親投稿とスレッド返信に分けてください。{reason}、分けないでください。"
+            ));
+            if finish(&request, split).is_ok() != allow_split {
+                failures.push(reason);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
 fn scoped_answers_cannot_borrow_individual_rows_from_a_different_section() {
     let header = "| 手段 | 担当 |\n| --- | --- |";
     let original = format!(
