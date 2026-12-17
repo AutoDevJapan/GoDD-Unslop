@@ -1876,23 +1876,52 @@ fn verbal_noun_role(stem: &str, ending: &str, audience: bool) -> MaterialPredica
     }
 }
 
-// Separate the predicate from its modality and the reason ending.
-// This leaves the same verb in 読むので, 読む予定なので and 読むはずです.
+// In 表も読むと聞いた, 読む takes 表 and 聞いた takes the whole clause.
+// Require a reporting verb after と to leave conditionals like 読むと長い intact.
 fn reason_predicate(reason: &str) -> Option<&str> {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:と[もは]?|って)(?:[\p{Han}ァ-ヿ]+(?:さん|さま)?[がはも])?",
+            r"(?:思|考え|聞|伺|言|話|伝|教わ|見込|予想|い[うっわ])",
+            r"|かも(?:し|知)れ|(?P<concurrent>ながら|つつ)",
+        ))
+        .expect("embedded predicate in a reason")
+    });
+    // Take the last verb before a modal, so もう読んだそう keeps 読んだ
+    // and 読みたくないそう keeps its negation. Plain reasons like 束ねたので
+    // need no second conjugation check.
     static END: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(?x)
-                (\p{{Han}}たい|[^で]する|[てで][いお]く|いただく|必要な?|{MATERIAL_VERB_END})
-                (?:{NOMINAL_SUFFIX}(?:な|です|の)|らしい)?
+                (?:
+                    \A.*(?:{MATERIAL_VERB_END}|[たいく])
+                    (?P<modal>
+                        (?:\p{{Han}}+\p{{Hiragana}}*|はず|つもり|よう|みたい|だ?そう|らしい)(?:な|です|の)
+                        | \p{{Han}}+だ | らしい
+                    )
+                )?
                 (?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
         ))
         .expect("predicate before a reason ending")
     });
-    let end = END.captures(reason)?.get(1)?.end();
-    Some(&reason[..end])
+    let inner = if let Some(link) = LINK.captures(reason) {
+        if let Some(form) = link.name("concurrent") {
+            // Keep the connective so that 読み and 見 can be recognized
+            // as continuative forms, without consulting the following verb.
+            return Some(&reason[..form.end()]);
+        }
+        &reason[..link.get(0)?.start()]
+    } else {
+        reason
+    };
+    let suffix = END.captures(inner)?;
+    let end = suffix.name("modal").unwrap_or(suffix.get(0)?).start();
+    (end > 0).then_some(&inner[..end])
 }
 
 const POLITE_END: &str = r"ま(?:す|した|せん(?:でした)?)";
+const NEGATIVE_END: &str = r"な(?:い|かった)";
+const CONTINUATIVE_END: &str = r"(?:た(?:い|かった|くな(?:い|かった))|ながら|つつ)";
 
 // Leave the linking particle on the main verb, so 書いている and
 // 書いていただきます have the same 書いて form for the conjugation check.
@@ -1904,7 +1933,8 @@ fn without_auxiliary(clause: &str) -> (&str, bool) {
         Regex::new(&format!(
             r"(?x)([てで])(?:
                 (?P<intent>お(?:く|い[たて]|き{POLITE_END})|いただ(?:く|い[たて]|き{POLITE_END}))
-                | (?:い|くれ)[るたて]|[い行](?:く|っ[たて])|帰(?:る|っ[たて])|くる|き[たて]
+                | (?:い|くれ)(?:[るたて]|{NEGATIVE_END})|[い行](?:く|っ[たて])|帰(?:る|っ[たて])|くる|き[たて]
+                | しま(?:う|っ[たて]|い{POLITE_END})
                 | (?:い|くれ|おり|[い行]き|帰り|き){POLITE_END}
             )\z"
         ))
@@ -1920,65 +1950,95 @@ fn without_auxiliary(clause: &str) -> (&str, bool) {
 }
 
 fn ichidan_end() -> String {
-    format!(r"(?:[るたて]|{POLITE_END})")
+    format!(r"(?:[るたて]|{POLITE_END}|{NEGATIVE_END}|{CONTINUATIVE_END})")
 }
 
-// The three kana give the irrealis, continuative and dictionary endings.
-// The last pattern handles the sound change before て and た.
-fn godan_end([a, i, u]: [char; 3], joined: &str) -> String {
-    let vowel = ichidan_end();
-    format!(r"(?:{u}|{i}(?:{POLITE_END}|たい)|{a}(?:[れせ]{vowel}|ない)|{joined})")
+// The same する takes a verbal noun (確認する), a complement
+// (参考にする, 必要とする) or an adjective (小さくする).
+fn active_suru() -> String {
+    format!(r"(?:する|(?:いた)?し(?:[たて]|{NEGATIVE_END}|{POLITE_END}|{CONTINUATIVE_END}))")
 }
 
 fn native_predicate(clause: &str, intentional: bool) -> MaterialPredicate {
     static FORMS: LazyLock<Regex> = LazyLock::new(|| {
         let vowel = ichidan_end();
-        // Bind object-taking roots to their inflection class. Use the same
-        // evidence in compounds: 読み込む inherits the object of 読む, while
-        // 込む alone says nothing about the subject of 映り込む.
-        let mut actions = Vec::new();
-        let mut stems = vec!["見".to_owned(), "受け".to_owned()];
-        let mut add_godan = |root: &str, kana: [char; 3], joined: &str| {
-            let end = godan_end(kana, joined);
+        let suru = active_suru();
+        // Bind each object-taking stem to its inflection class. 読み込む
+        // inherits the object of 読む. 込む alone also occurs in 映り込む.
+        // A negative potential (読めない) can describe legibility. A
+        // negative action (読まない) still has a reader.
+        let transitive = r"(?:見|用い|借り|[受届預付分掛]け|[重束]ね|[忘入]れ|捨て|見せ)";
+        let mut actions = vec![format!("{transitive}(?:られ)?{vowel}")];
+        let mut stems = vec![transitive.to_owned()];
+        let mut potential = vec![format!("{transitive}られ")];
+        // Irrealis, continuative, dictionary and potential forms, plus
+        // the sound change before て or た.
+        let mut add_godan = |root: &str, [a, i, u, e]: [char; 4], joined: &str| {
+            let end = format!(
+                r"(?:{u}|{i}(?:{POLITE_END}|{CONTINUATIVE_END})|{a}(?:[れせ]{vowel}|{NEGATIVE_END})|{joined})"
+            );
             actions.push(format!("{root}{end}"));
-            stems.push(format!("{root}{}", kana[1]));
+            stems.push(format!("{root}{i}"));
+            potential.push(format!("{root}{e}"));
             end
         };
-        let ku = add_godan("[書描置覗解引焼叩]", ['か', 'き', 'く'], "い[たて]");
+        let ku = add_godan(
+            "[書描置覗解引焼叩抜省磨]",
+            ['か', 'き', 'く', 'け'],
+            "い[たて]",
+        );
         let ru = add_godan(
-            "(?:[貼刷削切送配守取作撮絞]|預か)",
-            ['ら', 'り', 'る'],
+            "(?:[貼刷削切送配守取作撮絞折塗練触測]|預か|めく|いじ)",
+            ['ら', 'り', 'る', 'れ'],
             "っ[たて]",
         );
-        let mu = add_godan("[読組囲包畳]", ['ま', 'み', 'む'], "ん[だで]");
+        let mu = add_godan("[読組囲包畳挟頼積掴]", ['ま', 'み', 'む', 'め'], "ん[だで]");
         let su = add_godan(
             r"(?:(?:\A|[がにでてとを])\p{Han}{1,2}|[ぁ-ん\p{Han}][かがばら])",
-            ['さ', 'し', 'す'],
+            ['さ', 'し', 'す', 'せ'],
             "し[たて]",
         );
-        add_godan("[持保待]", ['た', 'ち', 'つ'], "っ[たて]");
-        add_godan("[選運]", ['ば', 'び', 'ぶ'], "ん[だで]");
-        add_godan("(?:[使扱追買貰]|もら)", ['わ', 'い', 'う'], "っ[たて]");
-        let gu = godan_end(['が', 'ぎ', 'ぐ'], "い[だで]");
+        let tsu = add_godan("[持保待打]", ['た', 'ち', 'つ', 'て'], "っ[たて]");
+        add_godan("[選運結]", ['ば', 'び', 'ぶ', 'べ'], "ん[だで]");
+        add_godan(
+            "(?:[使扱追買貰拾洗]|もら)",
+            ['わ', 'い', 'う', 'え'],
+            "っ[たて]",
+        );
+        let gu = add_godan("(?:繋|つな)", ['が', 'ぎ', 'ぐ', 'げ'], "い[だで]");
         let actions = actions.join("|");
         let stems = stems.join("|");
+        let potential = potential.join("|");
+        // Match a whole compound before inferring an action from a part.
+        // 波打つ is a state, and 折り返す can describe automatic text wrapping.
         Regex::new(&format!(
             r"(?x)(?:
-                (?P<result>(?:[見消増]え|褪せ){vowel}) | {actions}
+                (?P<result>(?:[見消増]え|褪せ|[欠透抜]け){vowel}|波打{tsu})
+                | (?P<ambiguous>
+                    折り返{su}
+                    | (?:{stems})(?:{potential}){vowel}
+                    | (?:{potential})(?:{NEGATIVE_END}|ません(?:でした)?)
+                )
+                | {actions}
+                | (?P<change>\p{{Han}}+れ(?:始め|続け)?{vowel})
                 | (?P<alternating>開{ku}|閉じ{vowel})
                 | (?:{stems})\p{{Han}}(?:{ku}|{gu}|{su}|{mu}|{ru})
                 | (?:\p{{Han}}[いきぎしちびみりけべ]|見)\p{{Han}}(?:[けげせべめえ]|わせ)(?:られ)?{vowel}
-                | (?P<ambiguous>\p{{Han}}[けねれ]{vowel})
-                | (?:見|用い|借り|\p{{Han}}じ|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
-                | [くにと](?:する|し(?:[たて]|{POLITE_END})) | たい | [欲ほ]しい
+                | (?P<unclear>\p{{Han}}[けねれ]{vowel})
+                | (?:\p{{Han}}じ|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
+                | [くにと]{suru} | たい | [欲ほ]しい
             )\z"
         ))
         .expect("material verb forms")
     });
     match FORMS.captures(clause) {
-        Some(c) if c.name("result").is_some() => MaterialPredicate::State,
+        Some(c) if c.name("result").is_some() || c.name("change").is_some() => {
+            MaterialPredicate::State
+        }
         Some(c) if c.name("alternating").is_some() => MaterialPredicate::Alternating,
-        Some(c) if c.name("ambiguous").is_some() => MaterialPredicate::NeedsActor,
+        Some(c) if c.name("ambiguous").is_some() || c.name("unclear").is_some() => {
+            MaterialPredicate::NeedsActor
+        }
         Some(_) => MaterialPredicate::Use,
         None if intentional => MaterialPredicate::Use,
         None => MaterialPredicate::Unresolved,
@@ -1995,15 +2055,20 @@ fn material_predicate(
     let (clause, intentional) = without_auxiliary(clause);
     static SURU: LazyLock<Regex> = LazyLock::new(|| {
         let vowel = ichidan_end();
+        let active = active_suru();
         Regex::new(&format!(
             r"(?x)([\p{{Han}}ァ-ヿ]{{2,}})(
-                され(?:{vowel}|ない) | する | でき{vowel} | (?:いた)?し(?:[たて]|ない|{POLITE_END})
+                され{vowel} | {active} | でき{vowel}
                 | させ{vowel} | いただ(?:く|き{POLITE_END})
             )\z"
         ))
         .expect("verbal noun with voice")
     });
     if let Some(verb) = SURU.captures(clause) {
+        // As with 読めない, 再生できない can describe a device limitation.
+        if verb[2].starts_with("できな") || verb[2].starts_with("できません") {
+            return NeedsActor;
+        }
         let passive = verb[2].starts_with("され");
         let agent = passive
             && clause
@@ -2023,12 +2088,18 @@ fn material_predicate(
             .expect("honorific or personal predicate")
     });
     static STATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?:[くに]な(?:る|った|ります)|[す過]ぎ[るた]|\A\p{Han}+れ(?:始め|続け)?(?:[るたて]|ます))\z",
-        )
-        .expect("material state")
+        Regex::new(r"(?:[くに]な(?:る|った|ります)|[す過]ぎ[るた])\z").expect("material state")
     });
-    if clause.ends_with("必要") || clause.ends_with("必要な") {
+    static NEED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?x)(?:
+                (?:必要|不要)な? | 必要(?:が|では?|は)?(?:{NEGATIVE_END}|あり{POLITE_END})
+                | [い要](?:ら{NEGATIVE_END}|り{POLITE_END}) | 要る
+            )\z"
+        ))
+        .expect("need or lack of need for material")
+    });
+    if NEED.is_match(clause) {
         Need
     } else if PERSONAL.is_match(clause) {
         Use
@@ -2058,10 +2129,11 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
     });
     let scheduled = reason[clause.len()..].starts_with("予定");
     let predicate = material_predicate(clause, lead, noun, scheduled);
-    // In 端末では表が崩れる the table itself is the subject. A separate
-    // action on the material needs evidence beyond this が.
+    // In 表が崩れる the table itself is the subject, with or without a
+    // setting. A verb such as 見たい can take an object marked by が.
     if tail.starts_with('が') {
-        return lead.is_setting() && predicate != MaterialPredicate::Use;
+        return predicate == MaterialPredicate::State
+            || (lead.is_setting() && predicate != MaterialPredicate::Use);
     }
     // In 表は部長が確認する the table remains the explicit topic, even
     // if the later verb is honorific. 表も can mark an additional object.
@@ -2069,7 +2141,7 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         return true;
     }
     let later = SUBJECT
-        .captures(reason)
+        .captures(clause)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str());
     let (actor, nominative) = match (later, lead) {
@@ -2083,7 +2155,14 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         // は can give a person's perspective. A named person marked by
         // が provides stronger evidence of an agent for an unfamiliar verb.
         MaterialPredicate::Unresolved => tail.starts_with('も') && has_title && nominative,
-        MaterialPredicate::Need => actor.is_some() || before.ends_with("には"),
+        MaterialPredicate::Need => {
+            // 必要がない contains a grammatical が but no additional person.
+            matches!(
+                lead,
+                MaterialLead::Actor { .. } | MaterialLead::Participants
+            ) || before.ends_with("には")
+                || later.is_some_and(|name| name != "必要")
+        }
         MaterialPredicate::Passive => has_title,
         predicate if later.is_some() || lead.is_setting() => {
             // 担当者が開く and タブが開く give 開く different subjects.
@@ -2165,7 +2244,7 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             r"(?:投稿|メッセージ)[はを](?:[1１一]つ?|ひとつ)に)|",
             r"(?:親投稿[」』]?\s*[と・、]\s*[「『]?スレッド返信|スレッド返信[」』]?\s*[と・、]\s*[「『]?親投稿)",
             r"[」』]?\s*(?:の\s*[2２二]\s*つ(?:の投稿)?)?(?:(?:に|を)は?|は)\s*(?:分け|分割)|",
-            r"(?P<implicit>分け|分割(?:は|を)?|(?:一つ|ひとつ|[1１]つ)にまとめ)",
+            r"(?P<implicit>分け|分割(?:は|を)?|(?P<combine>(?:一つ|ひとつ|[1１]つ)に(?:まとめ|し)))",
         ))
         .expect("valid chat layout directive")
     });
@@ -2271,7 +2350,9 @@ fn chat_post_layout(context: &Value) -> ChatPostLayout {
             }
             if implicit {
                 let lead_in = &sentence[scope_start..span.start()];
-                let requests_one_post = if span.as_str().ends_with("にまとめ") {
+                // 投稿も一つにして and 資料も一つにして differ only in the
+                // target. Check the request ending before resolving it.
+                let requests_one_post = if item.name("combine").is_some() {
                     matches!(
                         following.trim_end_matches('ね'),
                         "て" | "ます"
