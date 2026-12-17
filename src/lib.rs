@@ -768,8 +768,12 @@ const ITEM_RECEIPT: &str = concat!(
     r"(?:届いた|受け?取った|受けとった|預かった|受け付けた|",
     r"(?:受領|受付|受信|受理)(?:した|している))",
 );
-// A department can follow the company directly (弊社営業部) or after の.
-const WRITER: &str = r"(?:(?:弊社|当社)[\p{Han}ァ-ヿ]*|私(?:たち)?|こちら)";
+// A company can name a team directly or with の. In 弊社サイトで,
+// the company owns the site but does not perform the check.
+const WRITER: &str = concat!(
+    r"(?:(?:弊社|当社)(?:の?[\p{Han}ァ-ヿ]*(?:部|課|室|局|班|チーム|グループ|[社職部]員))?",
+    r"|私(?:たち|ども)?|当方|こちら)",
+);
 const AFFILIATION: &str = r"(?:の[\p{Han}ァ-ヿ]+(?:さん|さま)?)*";
 
 /// Keep required work before an optional contact or a polite closing.
@@ -830,7 +834,7 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
             static MEMBER: OnceLock<regex::Regex> = OnceLock::new();
             let member = MEMBER.get_or_init(|| {
                 regex::Regex::new(&format!(
-                    r"(?:\A|を){WRITER}{AFFILIATION}(?:にて|[がはもで])"
+                    r"(?:\A|を){WRITER}(?:にて|で|{AFFILIATION}[がはも])"
                 ))
                 .expect("writer as actor")
             });
@@ -856,6 +860,12 @@ fn has_reader_step(lead: &str, general_closing: bool) -> bool {
 }
 
 fn review_prefix(clause: &str) -> Option<&str> {
+    let clause = clause.strip_suffix("ますので").unwrap_or(clause);
+    if let Some(stem) = clause.strip_suffix("させていただき") {
+        return stem
+            .strip_suffix("確認")
+            .or_else(|| stem.strip_suffix("見直"));
+    }
     // 資料の見直し names a task, whereas 資料を見直し continues a verb.
     clause.strip_suffix("確認し").or_else(|| {
         clause
@@ -1013,7 +1023,7 @@ fn names_another_reader(object: &str) -> bool {
     TOPIC
         .get_or_init(|| {
             regex::Regex::new(&format!(
-                r"\A{WRITER}{AFFILIATION}(?:でも|[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
+                r"\A{WRITER}(?:でも|{AFFILIATION}[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
             ))
             .expect("writer or third party as reader")
         })
@@ -1113,7 +1123,7 @@ fn names_reading_task(object: &str) -> bool {
     let item = object.strip_suffix("内容").unwrap_or(object);
     let item = item.strip_suffix('の').unwrap_or(item);
     is_material_reference(item, false)
-        || ["お知らせ", "通知", "案内文", "案内状"]
+        || ["お知らせ", "通知", "案内文", "案内状", "様式", "書式"]
             .iter()
             .any(|title| item.ends_with(title))
 }
@@ -1347,7 +1357,7 @@ fn leaves_reader_request(rest: &str) -> bool {
     static PAUSE: OnceLock<regex::Regex> = OnceLock::new();
     let pause = PAUSE.get_or_init(|| {
         regex::Regex::new(&format!(
-            r"(?x)(\A{WRITER}{AFFILIATION}(?:にて|[がはもで]))[、，,]\s*
+            r"(?x)(\A{WRITER}(?:にて|で|{AFFILIATION}[がはも]))[、，,]\s*
                 | ([をはも])[、，,]\s*([^、，,をはもが]*?(?:ご?(?:理解|承知|了承|確認)|見直し|読(?:み|んで)))",
         ))
         .expect("pause before acknowledgment or reading")

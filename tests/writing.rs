@@ -2657,6 +2657,105 @@ fn leading_action_uses_the_referenced_noun_for_short_table_names() {
 }
 
 #[test]
+fn leading_action_distinguishes_a_place_to_check_from_the_team_doing_the_check() {
+    for place in [
+        "弊社サイト",
+        "弊社のサイト",
+        "当社ホームページ",
+        "当社公式サイト",
+        "弊社窓口",
+        "弊社店舗",
+        "当社アプリ",
+        "弊社ポータル",
+        "当社の会員ページ",
+    ] {
+        check_followup_actions(&[
+            (
+                &format!("{place}で資料をご確認のうえ、不明点はご連絡ください。"),
+                1,
+            ),
+            (
+                &format!("{place}にて手順書をご確認のうえ、不明点はご連絡ください。"),
+                1,
+            ),
+            (&format!("{place}で資料を確認し、よろしくお願いします。"), 1),
+            (
+                &format!("{place}で資料を読み、今後ともご協力をお願いします。"),
+                1,
+            ),
+        ]);
+    }
+    for actor in ["弊社で", "当社の営業部で", "弊社営業部にて", "弊社の担当が"]
+    {
+        let check = format!("{actor}資料を確認し、よろしくお願いします。");
+        check_followup_actions(&[(&check, 0)]);
+    }
+    check_followup_actions(&[
+        ("弊社サイトで私が資料を確認し、よろしくお願いします。", 0),
+        (
+            "弊社の担当が当社アプリで通知を確認し、よろしくお願いします。",
+            0,
+        ),
+        (
+            "当社アプリで通知をご確認のうえ、不明点はご連絡ください。",
+            1,
+        ),
+        ("弊社窓口で書類を確認し、よろしくお願いします。", 1),
+    ]);
+}
+
+#[test]
+fn leading_action_keeps_designated_forms_as_review_objects() {
+    for form in [
+        "当社所定の様式",
+        "弊社指定の書式",
+        "当社の様式",
+        "弊社指定の書類",
+    ] {
+        check_followup_actions(&[
+            (&format!("{form}は見直し、よろしくお願いします。"), 1),
+            (&format!("{form}は確認し、よろしくお願いします。"), 1),
+            (
+                &format!("{form}もご確認のうえ、不明点はご連絡ください。"),
+                1,
+            ),
+            (&format!("{form}は弊社で確認し、よろしくお願いします。"), 0),
+        ]);
+    }
+}
+
+#[test]
+fn leading_action_checks_who_performs_a_polite_review() {
+    for actor in ["私どもで", "私どもが", "当方で", "弊社で"] {
+        for verb in ["確認し", "確認しますので", "確認させていただき"] {
+            let work = format!("{actor}資料を{verb}");
+            check_followup_actions(&[
+                (&format!("{work}、よろしくお願いします。"), 0),
+                (&format!("{work}、申込書をご提出ください。"), 1),
+            ]);
+        }
+    }
+    check_followup_actions(&[
+        ("弊社社員が資料を確認し、不明点はご連絡ください。", 0),
+        ("当社職員は資料を見直し、よろしくお願いします。", 0),
+        (
+            "私どもが資料を見直させていただき、よろしくお願いします。",
+            0,
+        ),
+        ("当方にて資料を見直しますので、よろしくお願いします。", 0),
+        ("私どもが確認した資料を読み、よろしくお願いします。", 1),
+        (
+            "当方より届いた資料を読み、今後ともご協力をお願いします。",
+            1,
+        ),
+        (
+            "弊社サイトで資料をご確認いただき、よろしくお願いします。",
+            1,
+        ),
+    ]);
+}
+
+#[test]
 fn leading_action_distinguishes_the_writer_checking_from_a_request_to_check() {
     for actor in ["私が", "弊社の担当が", "弊社営業部の佐藤は", "当社広報室も"]
     {
