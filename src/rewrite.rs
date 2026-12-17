@@ -1719,13 +1719,14 @@ const NOMINAL_SUFFIX: &str = r"(?:\p{Han}+\p{Hiragana}*|\p{Hiragana}+)";
 enum MaterialLead<'a> {
     Topic,
     Setting,
+    Medium,
     Participants,
     Actor { name: &'a str, nominative: bool },
 }
 
 impl MaterialLead<'_> {
     fn is_setting(self) -> bool {
-        matches!(self, Self::Setting | Self::Participants)
+        matches!(self, Self::Setting | Self::Medium | Self::Participants)
     }
 
     // A meeting supplies an audience for a scheduled handout. A broadcast
@@ -1735,7 +1736,7 @@ impl MaterialLead<'_> {
         if stem.ends_with('信') {
             return self == Self::Participants && !noun.ends_with('録');
         }
-        self == Self::Participants || (self == Self::Setting && !scheduled)
+        self == Self::Participants || (self.is_setting() && !scheduled)
     }
 }
 
@@ -1751,9 +1752,21 @@ fn adverbial_topic(text: &str) -> bool {
     SETTING.is_match(text) || TIME.is_match(text)
 }
 
+fn presentation_medium(text: &str) -> bool {
+    static MEDIUM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:端末|画面|機器|環境|表示|紙面|モニター?|スマホ|タブレット|携帯)\z")
+            .expect("presentation medium")
+    });
+    MEDIUM.is_match(text.trim_end_matches(['で', 'に', 'は', 'も']))
+}
+
 // Keep the evidence from the prefix separate from the predicate. A
 // meeting, department or date provides context but need not name a reader.
 fn material_lead(before: &str) -> MaterialLead<'_> {
+    // A locative can be explicit without は (スマホで文字が崩れる).
+    if presentation_medium(before) {
+        return MaterialLead::Medium;
+    }
     const NOUN_BOUNDARY: &str = r"(?:\z|[^\p{Hiragana}]|[こそあど]の|ための)";
     static NOUN_START: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(r"\A{NOUN_BOUNDARY}")).expect("start of a noun phrase")
@@ -1766,11 +1779,6 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
             r"(?:{MATERIAL_VERB_END}(?:{NOMINAL_SUFFIX}の)?|[\p{{Han}}ァ-ヿ]な|(?:し|き|やす|にく)い){NOUN_BOUNDARY}|(?:中|済み)の"
         ))
         .expect("a predicate modifying an attachment")
-    });
-    // A display can be topicalized directly (端末は) or with a locative (端末では).
-    static MEDIUM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:端末|画面|機器|環境|表示|紙面|モニター?|スマホ)\z")
-            .expect("presentation medium")
     });
     static PARTICIPANTS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:[当先両]方|[社部署課班員者客会]|さん|様|チーム|相手先|会議)\z")
@@ -1785,10 +1793,12 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
             continue;
         }
         let modifier = &before[at + marker.len()..];
-        if marker != "が" && (adverbial_topic(subject) || MEDIUM.is_match(subject)) {
+        if marker != "が" && (adverbial_topic(subject) || presentation_medium(subject)) {
             // A new clause begins after the setting. In 学生が使う端末では講師が,
             // 講師 acts on the material.
-            setting = if PARTICIPANTS.is_match(subject.trim_end_matches(['で', 'に'])) {
+            setting = if presentation_medium(subject) {
+                MaterialLead::Medium
+            } else if PARTICIPANTS.is_match(subject.trim_end_matches(['で', 'に'])) {
                 MaterialLead::Participants
             } else {
                 MaterialLead::Setting
@@ -1914,7 +1924,9 @@ fn report_predicate(text: &str) -> Option<Report> {
         // and after the kanji. Keep case particles outside the noun.
         let noun = r"[\p{Han}ァ-ヿA-Za-z0-9][\p{Han}ァ-ヿA-Za-z0-9\p{Hiragana}&&[^はもがにでと]]*";
         // The い in ている can drop in both 言ってた and 聞いてます.
-        let past = format!(r"(?:た|て(?:い?[るた]|ある|あった|(?:い|あり|おり)?{POLITE_END}))");
+        let past = format!(
+            r"(?:た|て(?:い?[るた]|くれ[るた]|くださっ[たて]|ある|あった|(?:い|あり|おり|くれ|ください)?{POLITE_END}))"
+        );
         let vowel = format!(r"(?:る|{past}|{POLITE_END})");
         let u = format!(r"(?:う|っ{past}|い{POLITE_END}|われ{vowel})");
         let ku = format!(r"(?:く|い{past}|き{POLITE_END}|かれ{vowel})");
@@ -1922,7 +1934,7 @@ fn report_predicate(text: &str) -> Option<Report> {
         let suru = format!(r"(?:する|し{past}|し{POLITE_END}|され{vowel})");
         // Bind the particle and the verb to a communication noun. An
         // arbitrary subject before がある, e.g. 余白, introduces a result.
-        let message = r"(?:お|ご)?(?:連絡|返事|返答|返信|回答|報告|通知|話|知らせ|メール|電話|指示|依頼|記載)";
+        let message = r"(?:お|ご)?(?:連絡|返事|返答|返信|回答|報告|通知|話|知らせ|メール|電話|指示|依頼|記載|要望|案内)";
         let arrival = format!(r"(?:あ{ru}|入{ru}|来{vowel}|届{ku})");
         let transfer = format!(r"(?:(?:受け|くれ){vowel}|もら{u}|いただ{ku})");
         let copula = r"(?:な|だ|だった|です|でした)";
@@ -1932,7 +1944,7 @@ fn report_predicate(text: &str) -> Option<Report> {
                 (?:\p{{Han}}{{2,4}}|さっき|先ほど)?
                 (?:
                     (?P<testimony>
-                        (?:言|い|伺|うかが){u} | 聞{ku}
+                        (?:言|い){u} | (?P<heard>(?:伺|うかが){u}|聞{ku})
                         | 話(?:す|し{past}|し{POLITE_END}|し合{u}|され{vowel})
                         | (?:おっしゃ|仰)(?:る|っ{past}|い{POLITE_END})
                     )
@@ -1949,7 +1961,11 @@ fn report_predicate(text: &str) -> Option<Report> {
     });
     let (predicate, _) = predicate_parts(text);
     let matched = REPORT.captures(predicate)?;
-    if matched.name("testimony").is_some() && matched["source"].is_empty() {
+    // In 先方は見やすいと上司から聞いた the source is a messenger.
+    // In 上司が言った the named speaker can be a different person.
+    if matched.name("heard").is_some()
+        || (matched.name("testimony").is_some() && matched["source"].is_empty())
+    {
         Some(Report::Testimony)
     } else {
         Some(Report::Indirect)
@@ -1962,7 +1978,7 @@ fn ends_predicate(text: &str) -> bool {
     static END: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(?x)(?:
-                {MATERIAL_VERB_END}|ない|ねた|[くだ]|[くしすら]い|が[^とが]+い|\A\p{{Han}}さ?い
+                {MATERIAL_VERB_END}|ない|ねた|[くだ]|[くしすら]い|が[^とが]+い|\A\p{{Han}}[さか]?い
                 | です|{NOMINAL_PREDICATE}
                 | [ろよえけげせねべめれ]|なさい
             )\z"
@@ -2006,22 +2022,31 @@ struct ReasonPredicate<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Consequence {
     Discussion,
+    Display,
     OtherSubject,
     ImplicitSubject,
 }
 
 impl Consequence {
-    fn classify(text: &str) -> Self {
+    fn classify(text: &str, lead: MaterialLead<'_>) -> Self {
+        let screen = lead == MaterialLead::Medium;
+        let reader = matches!(
+            lead,
+            MaterialLead::Actor { .. } | MaterialLead::Participants
+        );
         static DISCUSSION: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:話|議論|説明|相談|判断|理解|質問|機嫌|時間|枚数|文字数)\z")
                 .expect("discussion or amount of work")
         });
-        static DISPLAY: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"見え|読め|隠れ|埋もれ|消え|表示|途切れ|重な")
-                .expect("visibility of a message")
+        static REACTION: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:感|効果|意味|利点|メリット|価値)\z").expect("benefit to a reader")
         });
         let Some((subject, predicate)) = text.split_once('が') else {
-            return Self::ImplicitSubject;
+            return if screen && display_effect(text, screen) {
+                Self::Display
+            } else {
+                Self::ImplicitSubject
+            };
         };
         if subject.is_empty()
             || predicate.is_empty()
@@ -2029,8 +2054,27 @@ impl Consequence {
         {
             return Self::ImplicitSubject;
         }
-        if (subject.ends_with("文字") && text_amount(predicate))
-            || (DISCUSSION.is_match(subject) && !DISPLAY.is_match(predicate))
+        // The operation measured by 時間 takes precedence over the medium:
+        // 判断に時間がかかる and 表示に時間がかかる can both occur on a phone.
+        if display_effect(predicate, screen) {
+            return Self::Display;
+        }
+        if let Some(operation) = subject.strip_suffix("時間")
+            && (predicate.starts_with("かか") || predicate.starts_with("掛か"))
+        {
+            return if (operation.is_empty() && screen)
+                || ["表示", "読み込み", "読込", "描画", "起動"]
+                    .iter()
+                    .any(|op| operation.trim_end_matches('に').ends_with(op))
+            {
+                Self::Display
+            } else {
+                Self::Discussion
+            };
+        }
+        if (reader && REACTION.is_match(subject))
+            || (subject.ends_with("文字") && text_amount(predicate))
+            || DISCUSSION.is_match(subject)
         {
             Self::Discussion
         } else {
@@ -2039,20 +2083,39 @@ impl Consequence {
     }
 }
 
+fn display_effect(text: &str, screen: bool) -> bool {
+    static VISIBLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"見え|読め|隠れ|埋もれ|消え|表示され|切れ|重な|崩れ|欠け|はみ出|文字化け")
+            .expect("visibility or layout of an item")
+    });
+    static ON_SCREEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"流れ|[上下左右]に(?:行|いく|移動|移る)|[分わ]からなくな|ずれ|固ま|読み込めな")
+            .expect("change on a screen")
+    });
+    // Keep 流れ in 流れてしまう but read past the cause in 多すぎて崩れる.
+    let (main, _) = without_auxiliary(text);
+    let effect = main
+        .trim_end_matches('て')
+        .rsplit('て')
+        .next()
+        .unwrap_or(main);
+    VISIBLE.is_match(effect) || (screen && ON_SCREEN.is_match(effect))
+}
+
 // Amount and length can change (長くなる), exceed a limit (長すぎる)
 // or be stated directly (長い). They do not describe glyph size.
 fn text_amount(predicate: &str) -> bool {
     static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?:多|少な|長|短)(?:い|く|すぎ|過ぎ|かった)|",
-            r"足り(?:な|ません)|不足|増え|減[るりっら]"
+            r"(?:(?:多|少な|長|短)(?:い|かった|くな(?:る|った|ります)|[す過]ぎ(?:る|た|ます))|",
+            r"足り(?:ない|なかった|ません|なくなる)|不足(?:する)?|増え(?:る|た|ます)|減(?:る|ります|った))\z"
         ))
         .expect("amount of text")
     });
     AMOUNT.is_match(predicate)
 }
 
-fn reason_predicate(reason: &str) -> Option<ReasonPredicate<'_>> {
+fn reason_predicate<'a>(reason: &'a str, lead: MaterialLead<'_>) -> Option<ReasonPredicate<'a>> {
     static END: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:ので|の?ために?|(?:の?です)?(?:が|けれども?)|の?です)\z")
             .expect("reason ending")
@@ -2080,7 +2143,7 @@ fn reason_predicate(reason: &str) -> Option<ReasonPredicate<'_>> {
             "と" => {
                 companion = !ends_predicate(left);
                 if !companion {
-                    let role = Consequence::classify(&body[link.end()..]);
+                    let role = Consequence::classify(&body[link.end()..], lead);
                     if role != Consequence::ImplicitSubject {
                         start = link.end();
                     }
@@ -2243,7 +2306,7 @@ fn material_predicate(
         let active = active_suru();
         Regex::new(&format!(
             r"(?x)([\p{{Han}}ァ-ヿ]{{2,}})(
-                され{vowel} | {active} | でき{vowel} | 済み | 中 | 予定
+                され{vowel} | {active} | でき{vowel} | (?:済み|中|予定)な?
                 | させ{vowel} | いただ(?:く|き{POLITE_END})
             )\z"
         ))
@@ -2310,7 +2373,7 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         scheduled,
         report,
         consequence,
-    }) = reason_predicate(reason)
+    }) = reason_predicate(reason, lead)
     else {
         return !tail.starts_with('が') || lead.is_setting();
     };
@@ -2320,8 +2383,10 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:\p{Han}[長員者師官役]|さん|さま|先生|様|氏)\z").expect("personal title")
     });
-    if consequence == Some(Consequence::Discussion) {
-        return false;
+    match consequence {
+        Some(Consequence::Discussion) => return false,
+        Some(Consequence::Display) => return true,
+        _ => {}
     }
     let predicate = material_predicate(clause, lead, noun, scheduled);
     // 表を開く normally consumes the object. In 表を開くと返信が消える
@@ -2346,14 +2411,23 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         return !(matches!(report, Some(Report::Testimony))
             && matches!(lead, MaterialLead::Actor { .. })
             && tail.starts_with('も')
-            && predicate == MaterialPredicate::Use);
+            && (predicate == MaterialPredicate::Use
+                || clause.ends_with("わかりやすい")
+                || clause.ends_with("分かりやすい")));
     }
     // Only treat 文字 as a display subject on its own or after a setting.
     // Avoid matching compounds like 絵文字 or the length of the post.
     if noun == "文字" {
-        if text_amount(clause)
-            || !(before.is_empty() || (lead.is_setting() && before.ends_with(['は', 'も'])))
+        if !(before.is_empty()
+            || lead == MaterialLead::Medium
+            || (lead.is_setting() && before.ends_with(['は', 'も'])))
         {
+            return false;
+        }
+        if display_effect(clause, lead == MaterialLead::Medium) {
+            return true;
+        }
+        if text_amount(clause) {
             return false;
         }
         return match predicate {
