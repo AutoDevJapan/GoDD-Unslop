@@ -887,7 +887,7 @@ fn reader_clause(clause: &str, general_closing: bool) -> Option<Cow<'_, str>> {
     if bare_reading {
         // 必ず strengthens a promise as well as an instruction. Resolve the
         // reader first; explicit requests such as お読みいただき are not bare.
-        if source == ReadingSource::Received || writer_is_topic(object) {
+        if source == ReadingSource::Received || names_another_reader(object) {
             return None;
         }
         if general_closing && source == ReadingSource::Unstated {
@@ -947,11 +947,14 @@ fn addresses_readers(context: &str) -> bool {
 
 /// 弊社は marks the topic of the sentence. With 弊社が配布した資料,
 /// the company may instead be the subject of the relative clause.
-fn writer_is_topic(object: &str) -> bool {
+fn names_another_reader(object: &str) -> bool {
     static TOPIC: OnceLock<regex::Regex> = OnceLock::new();
     TOPIC
         .get_or_init(|| {
-            regex::Regex::new(&format!(r"\A{WRITER}(?:でも|[はも])")).expect("writer as topic")
+            regex::Regex::new(&format!(
+                r"\A{WRITER}(?:でも|[はも])|の(?:{CUSTOMER_ADDRESS}|[\p{{Han}}ァ-ヿ]+(?:さん|様|氏))[はも]"
+            ))
+            .expect("writer or third party as reader")
         })
         .is_match(object)
 }
@@ -1053,15 +1056,13 @@ fn names_reading_task(object: &str) -> bool {
 /// Both a location and a transfer can identify a table or list.
 fn referenced_text(item: &str) -> bool {
     let head = item.rsplit('の').next().unwrap_or_default();
-    // 辞表 names a document. In a short compound the final 表 alone
-    // gives no evidence of a table (地表 and 裏表 are examples).
-    matches!(
-        head,
-        "記載" | "辞表" | "表" | "付表" | "別表" | "図表" | "年表"
-    ) || head.ends_with("一覧")
+    // A referenced 表 can have a short name. Exclude surfaces,
+    // announcements and representatives regardless of delivery method.
+    head == "記載"
+        || head.ends_with("一覧")
         || head
             .strip_suffix('表')
-            .is_some_and(|name| name.chars().count() >= 2 && !name.ends_with(['発', '公', '代']))
+            .is_some_and(|stem| !matches!(stem, "地" | "裏") && !stem.ends_with(['発', '公', '代']))
 }
 
 /// A sender can announce an event as easily as a document. Only a
@@ -1106,8 +1107,24 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         }
     }
 
-    // A reference to supplied material can introduce an unknown title.
-    matches!(source, ReadingSource::Attachment(_)) || material(subject)
+    if material(subject) {
+        return true;
+    }
+
+    // 添付の can introduce an unfamiliar title. In 辞表の提出 the
+    // document qualifies the event, so the attachment cannot decide it.
+    if !matches!(source, ReadingSource::Attachment(_)) {
+        return false;
+    }
+    if let Some((item, head)) = subject.rsplit_once('の')
+        && (material(item) || matches!(head, "提出" | "受理"))
+    {
+        return false;
+    }
+    // A person, department or rejected 表 compound is not a title.
+    !subject.ends_with(['表', '部', '課', '局', '者', '長', '様', '氏'])
+        && !subject.ends_with("さん")
+        && !subject.ends_with("さま")
 }
 
 fn is_material_reference(item: &str, referenced: bool) -> bool {

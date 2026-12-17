@@ -2593,6 +2593,44 @@ fn leading_action_distinguishes_tables_and_documents_from_surfaces() {
 }
 
 #[test]
+fn leading_action_keeps_the_event_outside_the_document_title() {
+    for source in ["添付の", "同封の", "別添の", "送付した"] {
+        for (item, event) in [("辞表", "提出"), ("申請書", "受理"), ("図表", "公表")] {
+            let text = format!("{source}{item}");
+            let end = "をご理解のうえ、不明点はご連絡ください。";
+            check_followup_actions(&[
+                (&format!("{text}{end}"), 1),
+                (&format!("{text}の{event}{end}"), 0),
+                (&format!("{text}の{event}手順{end}"), 1),
+                (&format!("{text}の{event}についてお読みください。"), 1),
+            ]);
+        }
+    }
+}
+
+#[test]
+fn leading_action_uses_the_referenced_noun_for_short_table_names() {
+    let end = "をご理解のうえ、不明点はご連絡ください。";
+    for source in ["下記の", "上記の", "送付した", "添付の"] {
+        for table in ["帳表", "原表", "次表"] {
+            check_followup_actions(&[
+                (&format!("{source}{table}{end}"), 1),
+                (&format!("{source}{table}の公表{end}"), 0),
+            ]);
+        }
+        for other in ["裏表", "地表", "代表", "業績発表", "総務課"] {
+            check_followup_actions(&[(&format!("{source}{other}{end}"), 0)]);
+        }
+    }
+    let read = "も資料を読み、今後ともご協力をお願いします。";
+    check_followup_actions(&[
+        (&format!("お客様{read}"), 1),
+        (&format!("取引先のお客様{read}"), 0),
+        (&format!("添付の総務課の原表{end}"), 1),
+    ]);
+}
+
+#[test]
 fn leading_action_keeps_document_names_before_identifiers() {
     let end = "をご理解のうえ、不明点はご連絡ください。";
     for id in ["QT-42", "「G7」"] {
