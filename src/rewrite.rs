@@ -1791,49 +1791,160 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
     }
 }
 
-/// Keep the material as the topic unless it is an object of the reason.
-/// Compare 会議では表も映す with 会議では表も崩れる.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaterialPredicate {
+    Use,
+    Need,
+    Passive,
+    State,
+    NeedsActor,
+}
+
+// A change in an attribute, or loss of content, can occur without
+// anyone acting on the material. Look at the nominal stem before
+// interpreting the voice, so the same cue works across inflections.
+fn verbal_noun_role(stem: &str, passive: bool) -> MaterialPredicate {
+    use MaterialPredicate::*;
+    static CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:変[形色質調]|[転化])\z").expect("change in a material property")
+    });
+    static READING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:閲覧|参照|確認|[使利活]用|比較|照合|点検|検算|検討)\z")
+            .expect("using the contents")
+    });
+    if stem.ends_with(['損', '壊', '滅', '失', '落', '乱']) {
+        State
+    } else if passive && !READING.is_match(stem) {
+        // A projection or printout can describe the resulting medium.
+        // Reading the contents requires a reader in either voice.
+        Passive
+    } else if CHANGE.is_match(stem) {
+        // A change of shape or orientation may be deliberate. Require
+        // evidence of an actor instead of inferring one from a setting.
+        NeedsActor
+    } else {
+        Use
+    }
+}
+
+// Separate the predicate from its modality and the reason ending.
+// This leaves the same verb in 読むので, 読む予定なので and 読むはずです.
+fn reason_predicate(reason: &str) -> Option<&str> {
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?x)
+                (\p{{Han}}たい|[^で]する|[てで][いお]く|必要な?|{MATERIAL_VERB_END})
+                (?:{NOMINAL_SUFFIX}(?:な|です|の)|らしい)?
+                (?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
+        ))
+        .expect("predicate before a reason ending")
+    });
+    let end = END.captures(reason)?.get(1)?.end();
+    Some(&reason[..end])
+}
+
+const POLITE_END: &str = r"ま(?:す|した|せん)";
+const ASPECT_END: &str = r"(?:い[るた]|いま(?:す|した)|おく|いく|くる)";
+
+fn ichidan_end() -> String {
+    format!(r"(?:る|た|{POLITE_END}|て{ASPECT_END})")
+}
+
+// Conjugate each class once. The same object is used in 読む, 読んでいる,
+// 読まれた and 読まれます. None of these endings identifies the reader.
+fn material_use_verb(clause: &str) -> bool {
+    static ACTION: LazyLock<Regex> = LazyLock::new(|| {
+        let vowel = ichidan_end();
+        let passive = format!("れ{vowel}");
+        let tte = format!("っ(?:た|て{ASPECT_END})");
+        let ru = format!("(?:る|ら{passive}|り{POLITE_END}|{tte})");
+        let mu = format!("(?:む|ま{passive}|み{POLITE_END}|んだ|んで{ASPECT_END})");
+        let u = format!("(?:う|わ{passive}|い{POLITE_END}|{tte})");
+        // The first verb is in its linking form, as in 読み + 上げる.
+        let compound = r"(?:\p{Han}[いきぎしちびみりけ]|見)\p{Han}";
+        let object_verb =
+            format!(r"(?:く|ぐ|ぶ|{mu}|{ru}|{u}|(?:[けげせべめえ]|わせ)(?:られ)?{vowel})");
+        Regex::new(&format!(
+            r"(?x)(?:
+                {compound}{object_verb} | (?:\p{{Han}}[みき]|受け|持ち|見)\p{{Han}}す
+                | 読{mu} | [使扱]{u} | [貼送配]{ru} | 持{tte} | 開く
+                | (?:見|\p{{Han}}[げせめべ])(?:られ)?{vowel}
+                | (?:\A|[がにでと])\p{{Han}}{{1,2}}す | にする | たい | [欲ほ]しい
+            )\z"
+        ))
+        .expect("action on the material")
+    });
+    ACTION.is_match(clause)
+}
+
+fn material_predicate(reason: &str) -> MaterialPredicate {
+    use MaterialPredicate::*;
+    let Some(clause) = reason_predicate(reason) else {
+        return State;
+    };
+    static SURU: LazyLock<Regex> = LazyLock::new(|| {
+        let passive = ichidan_end();
+        Regex::new(&format!(
+            r"([\p{{Han}}ァ-ヿ]{{2,}})(され(?:{passive}|ない)|する|し(?:た|{POLITE_END}|て\p{{Hiragana}}+))\z"
+        ))
+        .expect("verbal noun with voice")
+    });
+    if let Some(verb) = SURU.captures(clause) {
+        let passive = verb[2].starts_with("され");
+        // An explicit agent of a passive favors the material as topic.
+        // Exclude time adverbs such as 事前に.
+        if passive
+            && clause
+                .split_once('に')
+                .is_some_and(|(s, _)| !adverbial_topic(s))
+        {
+            return State;
+        }
+        return verbal_noun_role(&verb[1], passive);
+    }
+
+    static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:[おご]\p{Han}+\p{Hiragana}?|必要|気)にな(?:る|った|ります)\z")
+            .expect("honorific or personal predicate")
+    });
+    static STATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?:[くに]な(?:る|った|ります)|[す過]ぎ[るた]|\A\p{Han}+れ(?:る|た|てい[るた]))\z",
+        )
+        .expect("material state")
+    });
+    if clause.ends_with("必要") || clause.ends_with("必要な") {
+        Need
+    } else if PERSONAL.is_match(clause) {
+        Use
+    } else if STATE.is_match(clause) {
+        State
+    } else if material_use_verb(clause) {
+        Use
+    } else {
+        NeedsActor
+    }
+}
+
+/// A material can be the topic of the correction or an object of a
+/// separate reason. A setting or a subject after the noun (文字が重なる)
+/// requires evidence of an actual use before cancelling a split.
 fn describes_material_use(before: &str, tail: &str) -> bool {
     let Some(reason) = tail.strip_prefix(['は', 'も']) else {
         return false;
     };
-    static PREDICATE: LazyLock<Regex> = LazyLock::new(|| {
-        let personal = r"(?:[おご]\p{Han}+\p{Hiragana}?|必要|気)にな(?:る|った|ります)";
-        let state = concat!(
-            r"(?:[くに]な(?:る|った|ります)|[す過]ぎ[るた]|",
-            r"\A\p{Han}+れてい[るた]|(?:やす|にく)い)",
-        );
-        // With no named actor, require stronger evidence than a verb
-        // ending: a verbal noun with する or a direct action on the object.
-        let verbal_noun = r"(?P<stem>[\p{Han}ァ-ヿ]{2,})(?:する|した|します|して\p{Hiragana}+)";
-        let action = concat!(
-            r"(?:(?:読み|見|使い)\p{Han}(?:[うむるす]|せる|ます)|",
-            r"読(?:む|んだ)|見(?:る|せる)|使う|開く|[送配]る|",
-            r"(?:\A|[がにでと])\p{Han}す|たい|[欲ほ]しい)",
-        );
-        let modal = format!(r"(?:{NOMINAL_SUFFIX}(?:な|です|の)|らしい)?");
-        Regex::new(&format!(
-            r"(?x)(?:
-                (?P<action>{personal}|{action}) | {verbal_noun}
-                | (?P<state>{state}) | (?P<voice>され(?:る|た|ない|ます))
-                | (?P<need>必要な?) | {MATERIAL_VERB_END}
-            ){modal}(?:ので|の?ために?|(?:の?です)?(?:が|けれども?)?)\z"
-        ))
-        .expect("predicate in a reason for a post layout")
-    });
     static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"([\p{Han}ァ-ヿ]+(?:さん|さま)?)が").expect("subject after the material")
     });
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:\p{Han}[長員者師官役]|さん|さま|先生|様|氏)\z").expect("personal title")
     });
-    let Some(predicate) = PREDICATE.captures(reason) else {
-        return false;
-    };
-    if predicate.name("state").is_some() {
+    let lead = material_lead(before);
+    // In 表は部長が確認する the table remains the explicit topic, even
+    // if the later verb is honorific. 表も can mark an additional object.
+    if lead == MaterialLead::Topic && tail.starts_with('は') {
         return false;
     }
-    let lead = material_lead(before);
     let later = SUBJECT
         .captures(reason)
         .and_then(|c| c.get(1))
@@ -1843,28 +1954,15 @@ fn describes_material_use(before: &str, tail: &str) -> bool {
         _ => None,
     };
     let has_title = actor.is_some_and(|name| TITLE.is_match(name));
-    if predicate.name("voice").is_some() {
-        // される can honor the person acting, or describe what happens
-        // to the material. An agent marked by に favors the passive.
-        let passive = reason
-            .split_once('に')
-            .is_some_and(|(agent, _)| !adverbial_topic(agent));
-        return !passive && has_title;
+    match material_predicate(reason) {
+        MaterialPredicate::State => false,
+        MaterialPredicate::Need => actor.is_some() || before.ends_with("には"),
+        MaterialPredicate::Passive => has_title,
+        predicate if later.is_some() || lead == MaterialLead::Setting => {
+            tail.starts_with('も') && (has_title || predicate == MaterialPredicate::Use)
+        }
+        _ => actor.is_some(),
     }
-    if predicate.name("need").is_some() {
-        return actor.is_some() || before.ends_with("には");
-    }
-    if later.is_some() || lead == MaterialLead::Setting {
-        // A subject after the object can act on it (担当者が確認する)
-        // or be part of it (文字が重なる). A change of state such as
-        // 劣化する supplies no evidence of an implied reader.
-        let operation = predicate
-            .name("stem")
-            .is_some_and(|s| !s.as_str().ends_with('化'));
-        return tail.starts_with('も')
-            && (has_title || operation || predicate.name("action").is_some());
-    }
-    actor.is_some()
 }
 
 fn layout_object(before: &str, noun: &str, after: &str) -> bool {
