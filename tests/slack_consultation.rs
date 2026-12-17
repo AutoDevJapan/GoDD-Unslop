@@ -1189,6 +1189,22 @@ fn the_same_material_can_be_the_object_of_an_action_or_the_subject_of_a_descript
             "表示されていますので",
         ),
         ("会場では図も", "担当者が回転するので", "文字が回転するので"),
+        ("閲覧会では図も", "担当者が開くので", "別のタブが開くので"),
+        ("店頭では地図も", "店員が折るので", "端が折れるので"),
+        ("収録中は表も", "読み込むので", "映り込むので"),
+        ("営業部では画像も", "取り込むので", "沈み込むので"),
+        ("会議では資料も", "作りますので", "足りますので"),
+        ("配布時には", "係員が地図も巻くので", "地図も端が丸まるので"),
+        (
+            "取材先では地図も",
+            "畳んでいただくので",
+            "一部だけ欠けているので",
+        ),
+        (
+            "説明会では資料も",
+            "読み比べているので",
+            "一部だけ食い違うので",
+        ),
     ] {
         for (predicate, allow_split) in [(action, false), (state, true)] {
             let reason = format!("{topic}{predicate}");
@@ -1316,6 +1332,43 @@ fn inflection_keeps_the_role_of_the_material_in_a_reason() {
             ));
             if finish(&request, split).is_ok() != allow_split {
                 failures.push(reason);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn the_setting_does_not_supply_a_direct_object_for_an_intransitive_verb() {
+    let mut request =
+        slack_thread_request("通知の再試行について相談です。B案で進めてもいいですか？");
+    let split = "## 親投稿\n\n通知の再試行について相談です。\n\n## スレッド返信\n\nB案で進めてもいいですか？";
+    let mut failures = Vec::new();
+    for setting in ["先方", "会議", "窓口"] {
+        for (material, use_it, state) in [
+            ("表", "揃える", "揃う"),
+            ("表", "揃えている", "揃っている"),
+            ("表", "合わせている", "合っている"),
+            ("表", "引く", "狂う"),
+            ("表", "削る", "違います"),
+            ("表", "回す", "回る"),
+            ("表", "載せる", "載る"),
+            ("表", "通す", "通る"),
+            ("画像", "写す", "写る"),
+            ("資料", "覗く", "光る"),
+            ("資料", "紐解く", "凍る"),
+            ("資料", "焼く", "沈む"),
+            ("資料", "預かっておく", "偏る"),
+            ("資料", "守る", "曇る"),
+        ] {
+            for (verb, allow_split) in [(use_it, false), (state, true)] {
+                let reason = format!("{setting}では{material}も{verb}ので");
+                request["context"]["situation"] = json!(format!(
+                    "親投稿とスレッド返信に分けてください。{reason}、分けないでください。"
+                ));
+                if finish(&request, split).is_ok() != allow_split {
+                    failures.push(reason);
+                }
             }
         }
     }

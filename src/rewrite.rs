@@ -1722,7 +1722,7 @@ enum MaterialLead<'a> {
     Topic,
     Setting,
     Participants,
-    Actor(&'a str),
+    Actor { name: &'a str, nominative: bool },
 }
 
 impl MaterialLead<'_> {
@@ -1804,16 +1804,20 @@ fn material_lead(before: &str) -> MaterialLead<'_> {
         }
         // In 先方が作った表 the subject belongs to 作った. In 先方は
         // もらった表も見る, は introduces the subject of the main predicate.
+        let actor = MaterialLead::Actor {
+            name: subject,
+            nominative: marker == "が",
+        };
         if RELATIVE.is_match(modifier) {
             if marker == "は" {
-                return MaterialLead::Actor(subject);
+                return actor;
             }
             in_modifier = true;
             continue;
         }
         // Require a boundary on the right of も to exclude 手もと.
         if (marker != "も" && SUBJECT_END.is_match(subject)) || NOUN_START.is_match(modifier) {
-            return MaterialLead::Actor(subject);
+            return actor;
         }
     }
     if in_modifier || RELATIVE.is_match(&before[start..]) {
@@ -1830,7 +1834,8 @@ enum MaterialPredicate {
     Passive,
     State,
     NeedsActor,
-    NeedsParticipant,
+    Alternating,
+    Unresolved,
 }
 
 // A change in an attribute, or loss of content, can occur without
@@ -1891,20 +1896,27 @@ const POLITE_END: &str = r"ま(?:す|した|せん(?:でした)?)";
 
 // Leave the linking particle on the main verb, so 書いている and
 // 書いていただきます have the same 書いて form for the conjugation check.
-fn without_auxiliary(mut clause: &str) -> &str {
+// ておく and ていただく also indicate intentional use.
+fn without_auxiliary(clause: &str) -> (&str, bool) {
+    let mut clause = clause.strip_suffix("といけない").unwrap_or(clause);
+    let mut intentional = false;
     static AUXILIARY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(?x)([てで])(?:
-                い[るたて]|お(?:く|い[たて])|[い行](?:く|っ[たて])|くる|き[たて]|いただ(?:く|い[たて])|
-                (?:い|おり|おき|[い行]き|き|いただき){POLITE_END}
+                (?P<intent>お(?:く|い[たて]|き{POLITE_END})|いただ(?:く|い[たて]|き{POLITE_END}))
+                | (?:い|くれ)[るたて]|[い行](?:く|っ[たて])|帰(?:る|っ[たて])|くる|き[たて]
+                | (?:い|くれ|おり|[い行]き|帰り|き){POLITE_END}
             )\z"
         ))
         .expect("auxiliary following a te-form")
     });
-    while let Some(link) = AUXILIARY.captures(clause).and_then(|c| c.get(1)) {
+    while let Some(aux) = AUXILIARY.captures(clause)
+        && let Some(link) = aux.get(1)
+    {
+        intentional |= aux.name("intent").is_some();
         clause = &clause[..link.end()];
     }
-    clause
+    (clause, intentional)
 }
 
 fn ichidan_end() -> String {
@@ -1915,45 +1927,61 @@ fn ichidan_end() -> String {
 // The last pattern handles the sound change before て and た.
 fn godan_end([a, i, u]: [char; 3], joined: &str) -> String {
     let vowel = ichidan_end();
-    format!(r"(?:{u}|{i}(?:{POLITE_END}|たい)|{a}[れせ]{vowel}|{joined})")
+    format!(r"(?:{u}|{i}(?:{POLITE_END}|たい)|{a}(?:[れせ]{vowel}|ない)|{joined})")
 }
 
-fn native_predicate(clause: &str) -> MaterialPredicate {
+fn native_predicate(clause: &str, intentional: bool) -> MaterialPredicate {
     static FORMS: LazyLock<Regex> = LazyLock::new(|| {
         let vowel = ichidan_end();
-        let ku = godan_end(['か', 'き', 'く'], "い[たて]");
+        // Bind object-taking roots to their inflection class. Use the same
+        // evidence in compounds: 読み込む inherits the object of 読む, while
+        // 込む alone says nothing about the subject of 映り込む.
+        let mut actions = Vec::new();
+        let mut stems = vec!["見".to_owned(), "受け".to_owned()];
+        let mut add_godan = |root: &str, kana: [char; 3], joined: &str| {
+            let end = godan_end(kana, joined);
+            actions.push(format!("{root}{end}"));
+            stems.push(format!("{root}{}", kana[1]));
+            end
+        };
+        let ku = add_godan("[書描置覗解引焼叩]", ['か', 'き', 'く'], "い[たて]");
+        let ru = add_godan(
+            "(?:[貼刷削切送配守取作撮絞]|預か)",
+            ['ら', 'り', 'る'],
+            "っ[たて]",
+        );
+        let mu = add_godan("[読組囲包畳]", ['ま', 'み', 'む'], "ん[だで]");
+        let su = add_godan(
+            r"(?:(?:\A|[がにでてとを])\p{Han}{1,2}|[ぁ-ん\p{Han}][かがばら])",
+            ['さ', 'し', 'す'],
+            "し[たて]",
+        );
+        add_godan("[持保待]", ['た', 'ち', 'つ'], "っ[たて]");
+        add_godan("[選運]", ['ば', 'び', 'ぶ'], "ん[だで]");
+        add_godan("(?:[使扱追買貰]|もら)", ['わ', 'い', 'う'], "っ[たて]");
         let gu = godan_end(['が', 'ぎ', 'ぐ'], "い[だで]");
-        let su = godan_end(['さ', 'し', 'す'], "し[たて]");
-        let tsu = godan_end(['た', 'ち', 'つ'], "っ[たて]");
-        let bu = godan_end(['ば', 'び', 'ぶ'], "ん[だで]");
-        let mu = godan_end(['ま', 'み', 'む'], "ん[だで]");
-        let ru = godan_end(['ら', 'り', 'る'], "っ[たて]");
-        let u = godan_end(['わ', 'い', 'う'], "っ[たて]");
-        // A compound verb inflects on its last component (並べ + 替える).
-        // Inflection alone cannot tell whether a table is the object of
-        // 書く or the subject of 動く. Keep weaker matches for the caller.
-        let compound = r"(?:\p{Han}[いきぎしちびみりけべ]|見)\p{Han}";
+        let actions = actions.join("|");
+        let stems = stems.join("|");
         Regex::new(&format!(
             r"(?x)(?:
-                (?P<result>[届続傾]{ku}|[並飛]{bu}|[見消増]え{vowel}
-                    |[残映がまわ]{ru}|[歪縮滲霞]{mu})
-                | {compound}(?:{ku}|{gu}|{bu}|{mu}|{ru}|{u}|(?:[けげせべめえ]|わせ)(?:られ)?{vowel})
-                | (?:\p{{Han}}[みき]|受け|持ち|見)\p{{Han}}{su}
-                | 読{mu} | [使扱]{u} | [貼送配]{ru}
-                | [書描開置]{ku} | [持保]{tsu} | [選運]{bu}
-                | (?:見|用い|\p{{Han}}[じり]|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
-                | (?:\A|[がにでとを])\p{{Han}}{{1,2}}{su} | \p{{Han}}か{su}
-                | にする | たい | [欲ほ]しい
-                | (?P<implicit>(?:\A|[をにでと])(?:\p{{Han}}(?:か?{ru}|{mu}|{u})|\p{{Hiragana}}{{2,}}{u}))
+                (?P<result>(?:[見消増]え|褪せ){vowel}) | {actions}
+                | (?P<alternating>開{ku}|閉じ{vowel})
+                | (?:{stems})\p{{Han}}(?:{ku}|{gu}|{su}|{mu}|{ru})
+                | (?:\p{{Han}}[いきぎしちびみりけべ]|見)\p{{Han}}(?:[けげせべめえ]|わせ)(?:られ)?{vowel}
+                | (?P<ambiguous>\p{{Han}}[けねれ]{vowel})
+                | (?:見|用い|借り|\p{{Han}}じ|(?:\p{{Han}}\p{{Hiragana}}?|\p{{Hiragana}}{{2,}})[えげせめべ])(?:られ)?{vowel}
+                | [くにと](?:する|し(?:[たて]|{POLITE_END})) | たい | [欲ほ]しい
             )\z"
         ))
         .expect("material verb forms")
     });
     match FORMS.captures(clause) {
         Some(c) if c.name("result").is_some() => MaterialPredicate::State,
-        Some(c) if c.name("implicit").is_some() => MaterialPredicate::NeedsParticipant,
+        Some(c) if c.name("alternating").is_some() => MaterialPredicate::Alternating,
+        Some(c) if c.name("ambiguous").is_some() => MaterialPredicate::NeedsActor,
         Some(_) => MaterialPredicate::Use,
-        None => MaterialPredicate::NeedsActor,
+        None if intentional => MaterialPredicate::Use,
+        None => MaterialPredicate::Unresolved,
     }
 }
 
@@ -1964,12 +1992,12 @@ fn material_predicate(
     scheduled: bool,
 ) -> MaterialPredicate {
     use MaterialPredicate::*;
-    let clause = without_auxiliary(clause);
+    let (clause, intentional) = without_auxiliary(clause);
     static SURU: LazyLock<Regex> = LazyLock::new(|| {
         let vowel = ichidan_end();
         Regex::new(&format!(
             r"(?x)([\p{{Han}}ァ-ヿ]{{2,}})(
-                され(?:{vowel}|ない) | する | (?:いた)?し(?:[たて]|{POLITE_END})
+                され(?:{vowel}|ない) | する | でき{vowel} | (?:いた)?し(?:[たて]|ない|{POLITE_END})
                 | させ{vowel} | いただ(?:く|き{POLITE_END})
             )\z"
         ))
@@ -2007,7 +2035,7 @@ fn material_predicate(
     } else if STATE.is_match(clause) {
         State
     } else {
-        native_predicate(clause)
+        native_predicate(clause, intentional)
     }
 }
 
@@ -2044,22 +2072,25 @@ fn material_is_topic(before: &str, noun: &str, tail: &str) -> bool {
         .captures(reason)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str());
-    let actor = match (later, lead) {
-        (Some(name), _) | (None, MaterialLead::Actor(name)) => Some(name),
-        _ => None,
+    let (actor, nominative) = match (later, lead) {
+        (Some(name), _) => (Some(name), true),
+        (None, MaterialLead::Actor { name, nominative }) => (Some(name), nominative),
+        _ => (None, false),
     };
     let has_title = actor.is_some_and(|name| TITLE.is_match(name));
     let used_in_reason = match predicate {
         MaterialPredicate::State => false,
+        // は can give a person's perspective. A named person marked by
+        // が provides stronger evidence of an agent for an unfamiliar verb.
+        MaterialPredicate::Unresolved => tail.starts_with('も') && has_title && nominative,
         MaterialPredicate::Need => actor.is_some() || before.ends_with("には"),
         MaterialPredicate::Passive => has_title,
         predicate if later.is_some() || lead.is_setting() => {
-            // A later subject replaces the implicit participants. For
-            // example, 枠が動く describes a part of the table.
-            let implied = predicate == MaterialPredicate::NeedsParticipant
-                && later.is_none()
-                && lead == MaterialLead::Participants;
-            tail.starts_with('も') && (has_title || implied || predicate == MaterialPredicate::Use)
+            // 担当者が開く and タブが開く give 開く different subjects.
+            tail.starts_with('も')
+                && (has_title
+                    || predicate == MaterialPredicate::Use
+                    || (predicate == MaterialPredicate::Alternating && later.is_none()))
         }
         _ => actor.is_some(),
     };
