@@ -2479,6 +2479,62 @@ fn leading_action_distinguishes_a_document_reference_from_an_event() {
 }
 
 #[test]
+fn leading_action_keeps_the_sender_when_a_location_follows() {
+    for place in ["下記の", "前述の", "前記の"] {
+        let item = format!("{place}ご案内");
+        let end = "をご理解のうえ、不明点はご連絡ください。";
+        let reply = "読み、今後ともご協力をお願いします。";
+        check_followup_actions(&[
+            (&format!("最新の{item}{end}"), 1),
+            (&format!("弊社からの{item}{end}"), 1),
+            (&format!("先日お送りした{item}{end}"), 1),
+            (&format!("弊社から受け取った{item}{end}"), 1),
+            (&format!("受け取った{item}を{reply}"), 0),
+            (&format!("皆様からいただいた最新の{item}を{reply}"), 0),
+            (&format!("受け取った{item}を各自で{reply}"), 1),
+        ]);
+    }
+}
+
+#[test]
+fn leading_action_distinguishes_a_table_from_its_publication() {
+    let end = "をご理解のうえ、不明点はご連絡ください。";
+    for item in ["料金表", "利用者の一覧", "連絡先の記載"] {
+        let text = format!("下記の{item}");
+        check_followup_actions(&[
+            (&format!("{text}{end}"), 1),
+            (&format!("{text}の改定{end}"), 0),
+            (&format!("{text}の公表{end}"), 0),
+            (&format!("{text}{end}依頼は取り消します。"), 0),
+            (&format!("「{text}{end}」と伝えました。"), 0),
+        ]);
+    }
+    check_followup_actions(&[
+        (&format!("下記の結果発表{end}"), 0),
+        (&format!("下記のZQ-51{end}"), 0),
+        ("下記のZQ-51をお読みください。", 1),
+    ]);
+}
+
+#[test]
+fn leading_action_checks_the_subject_of_a_sent_notice() {
+    for title in ["お知らせ", "案内", "案内状", "通知書"] {
+        let sent = format!("お送りした{title}");
+        let event = format!("お送りした休業に関する{title}");
+        let received = format!("皆様から受け取った{title}");
+        let end = "をご理解のうえ、不明点はご連絡ください。";
+        let reply = "読み、今後ともご協力をお願いします。";
+        check_followup_actions(&[
+            (&format!("{sent}{end}"), 1),
+            (&format!("{event}{end}"), 0),
+            (&format!("{event}をお読みください。"), 1),
+            (&format!("{received}を{reply}"), 0),
+            (&format!("{received}を各自で{reply}"), 1),
+        ]);
+    }
+}
+
+#[test]
 fn leading_action_distinguishes_sending_information_from_assigning_work() {
     for tail in [
         "先日ご案内した料金改定をご理解いただき、よろしくお願いいたします。",

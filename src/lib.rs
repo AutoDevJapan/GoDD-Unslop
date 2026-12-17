@@ -970,11 +970,11 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
         regex::Regex::new(&format!(
             r"(?x)
             (?P<received>
-                いただいた | 頂いた | くださった | [てで]くれた | 寄せられた | から{ITEM_RECEIPT}
+                いただいた | 頂いた | くださった | [てで]くれた | 寄せられた | {ITEM_RECEIPT}
                 | (?:提出|投稿|返送)された | ご(?:提出|投稿|返送)の | (?:様|さま|さん)(?:から|より)
             )
             | (?P<owner>(?:皆(?:様|さま|さん)|お客様)の)
-            | (?P<place>\A(?:[上下前後][記述]|以[上下])の)
+            | (?P<place>(?:[上下前後][記述]|以[上下])の)
             | (?P<attachment>(?:添付|同封|記載|掲載)(?:した|された|の)|別添の)
             | (?P<sent>
                 配布(?:した|された|の) | (?:お送り|ご案内|送付|共有)した
@@ -988,10 +988,25 @@ fn reading_source(object: &str) -> (ReadingSource<'_>, usize) {
     for m in markers.captures_iter(object) {
         let marker = m.get(0).expect("whole source marker");
         let subject = &object[marker.end()..];
+        let prefix = &object[..marker.start()];
+        if m.name("place").is_some() {
+            // A location can follow a qualifier or a transfer clause.
+            // Preserve receipt and avoid taking 以上・以下 in a quantity as a position.
+            let after_transfer = matches!(source.0,
+                Sent(item) | Attachment(item) if item == &object[marker.start()..]);
+            if source.0 != Received
+                && (prefix.is_empty() || prefix.ends_with('の') || after_transfer)
+            {
+                source.0 = Located(subject);
+            }
+            continue;
+        }
+        // 別紙に記載の… locates an item. In URLの記載の延期, 記載 is a noun.
+        if prefix.ends_with('の') && matches!(marker.as_str(), "記載の" | "掲載の") {
+            continue;
+        }
         let role = if m.name("attachment").is_some() {
             Attachment(subject)
-        } else if m.name("place").is_some() {
-            Located(subject)
         } else if m.name("sent").is_some() {
             Sent(subject)
         } else if m.name("received").is_some() {
@@ -1023,6 +1038,17 @@ fn names_reading_task(object: &str) -> bool {
     named_material(item.strip_suffix('の').unwrap_or(item))
 }
 
+/// A location can point to a table or a specific entry in the text.
+fn located_text(item: &str) -> bool {
+    let head = item.rsplit('の').next().unwrap_or_default();
+    matches!(head, "表" | "記載")
+        || head.ends_with("一覧")
+        || head.strip_suffix('表').is_some_and(|name| {
+            // Separate the table suffix in 料金表 from compounds like 結果発表.
+            name.chars().count() >= 2 && !name.ends_with(['発', '公', '代'])
+        })
+}
+
 /// A sender can announce an event as easily as a document. Only a
 /// concrete reference (e.g. an attachment) establishes material by itself.
 fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
@@ -1036,31 +1062,39 @@ fn asks_to_study(object: &str, source: ReadingSource<'_>) -> bool {
         return false;
     }
 
-    // A position points to text. Keep any topic between it and the title.
-    let subject = match source {
-        ReadingSource::Located(s) | ReadingSource::Attachment(s) => s,
-        ReadingSource::Sent("通知" | "お知らせ" | "ご案内") => return true,
-        _ => object,
+    // A supplied document and a location both identify the text to read.
+    // Keep the topic between that reference and the title in either case.
+    let reference = match source {
+        ReadingSource::Located(s) | ReadingSource::Attachment(s) | ReadingSource::Sent(s) => {
+            Some(s)
+        }
+        ReadingSource::Unstated | ReadingSource::Received => None,
+    };
+    let subject = reference.unwrap_or(object);
+    let material = |item: &str| {
+        named_material(item) || matches!(source, ReadingSource::Located(_)) && located_text(item)
     };
     // Read the subject before the whole modifier to distinguish
     // 手順についてのお知らせ from 休業に伴うお知らせ.
     static NOTICE: OnceLock<regex::Regex> = OnceLock::new();
     let notice = NOTICE.get_or_init(|| {
-        regex::Regex::new(r"(?:\A|についての|に関する|に伴う|の)(?:通知|お知らせ|ご?案内[状文]?)\z")
-            .expect("notice qualifier and title")
+        regex::Regex::new(
+            r"(?:\A|についての|に関する|に伴う|の)(?:通知書?|お知らせ|ご?案内[状文]?)\z",
+        )
+        .expect("notice qualifier and title")
     });
     if let Some(title) = notice.find(subject) {
         let topic = &subject[..title.start()];
         if !topic.is_empty() {
-            return named_material(topic);
+            return material(topic);
         }
-        if matches!(source, ReadingSource::Located(_)) {
+        if reference.is_some() {
             return true;
         }
     }
 
     // A reference to supplied material can introduce an unknown title.
-    matches!(source, ReadingSource::Attachment(_)) || named_material(object)
+    matches!(source, ReadingSource::Attachment(_)) || material(object)
 }
 
 fn named_material(object: &str) -> bool {
