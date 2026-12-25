@@ -17,6 +17,14 @@ pub(crate) fn version_wording_guidance() -> String {
 pub(crate) fn answer_scope_guidance() -> String {
     section("answer-scope")
 }
+/// Progress, finished work, ticket and recurring report guidance shared by the Skill and the rewrite prompt.
+pub(crate) fn report_guidance() -> String {
+    section("report")
+}
+/// Review request guidance shared by the Skill and the rewrite prompt.
+pub(crate) fn review_request_guidance() -> String {
+    section("review-request")
+}
 /// Line-break and blank-line guidance shared by the Skill and the rewrite prompt.
 pub fn layout_guidance() -> String {
     section("layout")
