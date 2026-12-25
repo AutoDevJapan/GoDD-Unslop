@@ -81,6 +81,10 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
     let content = skill::CONTENT.replace("\r\n", "\n");
     for (heading, rules) in [
         (
+            "## 質問に答える範囲",
+            &["原因だけを尋ねる質問でも、済ませた対応を残す"][..],
+        ),
+        (
             "### 完了の報告と、指摘への返信",
             &[
                 "聞かれていない今後の対応や申し出を足さない",
@@ -89,13 +93,15 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "どの操作ができないかを最初に書く",
                 "書き手が求めたときだけ加える",
                 "相手がもう知っていることを省き",
-                "相手にその理由を聞かれたら答え、それ以外は書かない",
+                "相手にその理由を聞かれたら省かずに答え、それ以外は書かない",
+                "相手が挙げた問題の原因や対応なら、ほかの人の作業でも残す",
                 "それぞれの原因を残す。ほかの人の作業が原因でも省かない",
-                "分からない原因があれば、書き手に伝える",
+                "片方の原因が分からなければ、書き手に伝える",
                 "話し方が分からなければ「一応」は足さない",
                 "その文が要るかどうかを判断する",
                 "取引先やお客様への返信では、必要なお詫びと原因の説明を残す",
-            ][..],
+                "上司の指摘への返信では、お詫びを入れるかを書き手に確認する",
+            ],
         ),
         (
             "## 進み具合と作業の結果を伝える",
@@ -115,7 +121,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
             &[
                 "前に種類を付ける",
                 "空白を入れてリンクを残す",
-                "番号だけで残し、書き手に種類を尋ねる",
+                "指定があるのに種類が分からない番号は、番号だけで残し、書き手に種類を尋ねる",
                 "構文は変えない",
             ],
         ),
@@ -124,7 +130,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
             &[
                 "同じ種類の直近のものを読んでから書く",
                 "改行の位置と、どこまでを親投稿に書いているか",
-                "見出し、挨拶、合計行は足さない",
+                "見出し、挨拶、合計行は、投稿する文に足さない",
                 "投稿する箇所を示して",
                 "書式を合わせたとは言わず",
             ],
@@ -399,6 +405,21 @@ fn real_reply_ends_when_the_question_is_answered() {
     }));
     assert_has(&both_weeks, &["先週", "今週", "14時"]);
 
+    let handled_by_others = rewrite(json!({
+        "text": "表紙の日付は直しました。3ページ目のグラフは、佐々木さんが差し替えています。",
+        "question": "共有資料の表紙の日付が違います。3ページ目のグラフも古いままです。",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    }));
+    assert_has(&handled_by_others, &["日付", "グラフ", "差し替え"]);
+
+    let caused_by_others = rewrite(json!({
+        "text": "共有フォルダが開けなかったのは、昨夜、情報システムの担当者がサーバーを入れ替えていたからです。今は開けます。別の部署でも同じ時間に開けなかったそうです。",
+        "question": "今朝、共有フォルダが開けませんでした。なぜですか？",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    }));
+    assert_has(&caused_by_others, &["サーバー", "入れ替え"]);
+    assert_lacks(&caused_by_others, &["別の部署"]);
+
     let customer = rewrite(json!({
         "text": "納品が2日遅れており、申し訳ございません。弊社の在庫確認の漏れが原因でした。商品は明日の午前に届きます。",
         "question": "納品が2日遅れています。いつ届きますか？",
@@ -549,7 +570,7 @@ fn real_names_follow_the_reader_and_the_source() {
         "text": "署名用キーは登録済みですか？",
         "context": {"situation": "読み手が開く手順書の項目名は private key。"}
     }));
-    assert_has(&guide, &["private key"]);
+    assert_has(&guide, &["署名", "private key"]);
     assert_lacks(&guide, &["署名用キー", "秘密"]);
 
     let mock = rewrite(json!({
