@@ -89,7 +89,9 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "どの操作ができないかを最初に書く",
                 "書き手が求めたときだけ加える",
                 "相手がもう知っていることを省き",
-                "相手に聞かれたとき以外は書かない",
+                "相手にその理由を聞かれたら答え、それ以外は書かない",
+                "それぞれの原因を残す。ほかの人の作業が原因でも省かない",
+                "分からない原因があれば、書き手に伝える",
                 "話し方が分からなければ「一応」は足さない",
                 "その文が要るかどうかを判断する",
                 "取引先やお客様への返信では、必要なお詫びと原因の説明を残す",
@@ -113,7 +115,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
             &[
                 "前に種類を付ける",
                 "空白を入れてリンクを残す",
-                "番号だけで残す",
+                "番号だけで残し、書き手に種類を尋ねる",
                 "構文は変えない",
             ],
         ),
@@ -123,6 +125,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "同じ種類の直近のものを読んでから書く",
                 "改行の位置と、どこまでを親投稿に書いているか",
                 "見出し、挨拶、合計行は足さない",
+                "投稿する箇所を示して",
                 "書式を合わせたとは言わず",
             ],
         ),
@@ -137,7 +140,8 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "相手を急かす一文",
                 "判断に必要な情報を残す",
                 "必ず書き手に確認する",
-                "原文にある期限",
+                "原文にある期限は残る",
+                "要らなければ原稿から外して渡す",
             ],
         ),
         (
@@ -148,6 +152,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "読み手が指定した表記や、チームで定着した呼び方を優先する",
                 "用途が違う用語は、それぞれの名前を残す",
                 "漢字に言い換えない",
+                "見出しの文言も変えない",
             ],
         ),
         (
@@ -157,7 +162,7 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "確認できた状態を書く",
                 "誰がどの操作をするかを動詞で書く",
                 "別の方法があるとは決めつけない",
-                "分けて書く",
+                "確かめる相手や場所が違うことは分けて書く",
             ],
         ),
         (
@@ -196,14 +201,19 @@ fn review_request_drops_only_topics_without_protected_text() {
         "デモ動画は https://example.com/demo にあります。",
         "素材は「前回と同じです」と聞きました。",
         "デモ動画は `demo.mp4` です。",
+        "## デモ動画\n\n撮影しました！",
         "- デモ動画を撮影しました！",
+        "**デモ動画**を撮影しました！",
+        "| 素材 | 状態 |\n| --- | --- |\n| デモ動画 | 撮影済み |",
     ] {
         let request = request(topic);
         assert!(finish(&request, review).is_err(), "{topic}");
         let kept = request["text"].as_str().unwrap();
         assert_eq!(finish(&request, kept).unwrap()["rewritten_text"], kept);
         let guidance = guidance(&request);
-        assert!(guidance.contains("原文にある期限、見出し、箇条書きは残してください"));
+        assert!(guidance.contains(
+            "原文にある期限と、見出し、箇条書き、太字、表などの書式を含む用件は残してください"
+        ));
         assert!(guidance.contains("コード・引用・リンク・preserve の指定を含む文は残してください"));
     }
 }
@@ -382,6 +392,13 @@ fn real_reply_ends_when_the_question_is_answered() {
     }));
     assert_has(&fixed, &["有効期限", "更新"]);
 
+    let both_weeks = rewrite(json!({
+        "text": "今週の予約が重なったのは、予約システムの画面が古いまま表示されていたからだと思います。先週は、総務の山本さんが私の代わりに予約しました。今週の予約は14時に移しました。",
+        "question": "会議室の予約が、先週も今週も私の予約と重なっています。",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    }));
+    assert_has(&both_weeks, &["先週", "今週", "14時"]);
+
     let customer = rewrite(json!({
         "text": "納品が2日遅れており、申し訳ございません。弊社の在庫確認の漏れが原因でした。商品は明日の午前に届きます。",
         "question": "納品が2日遅れています。いつ届きますか？",
@@ -437,6 +454,15 @@ fn real_review_request_asks_only_for_the_review() {
             "https://example.com/demo",
             "資料Aの再レビューをお願いします",
         ],
+    );
+
+    let bold_topic = rewrite(json!({
+        "text": "**デモ動画**を撮影しました！課題のコメントに貼ってあります。\n\n資料Aの再レビューをお願いします！",
+        "context": {"channel": "chat", "purpose": "資料Aの再レビューの依頼だけを伝える"}
+    }));
+    assert_has(
+        &bold_topic,
+        &["**デモ動画**", "資料Aの再レビューをお願いします"],
     );
 
     let failed_check = rewrite(json!({
@@ -531,6 +557,14 @@ fn real_names_follow_the_reader_and_the_source() {
         "context": {"audience": "開発チーム"}
     }));
     assert_has(&mock, &["モックAPI"]);
+
+    let under_heading = rewrite(json!({
+        "text": "## 模擬APIの確認\n\n模擬APIを使って、画面の動きを確認できました。",
+        "context": {"audience": "開発チーム"}
+    }));
+    let (heading, body) = under_heading.split_once("\n\n").expect(&under_heading);
+    assert_eq!(heading, "## 模擬APIの確認");
+    assert_has(body, &["モックAPI"]);
 
     let screen = rewrite(json!({
         "text": "一覧のボタンを押すと、詳細が開きます。",
