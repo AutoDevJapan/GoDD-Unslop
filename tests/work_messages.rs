@@ -75,6 +75,139 @@ fn requested_wording_stays_in_the_skill_and_passes_the_formatter() {
     }
 }
 
+/// The rules behind the examples, checked in the part of the Skill that states them.
+#[test]
+fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
+    let content = skill::CONTENT.replace("\r\n", "\n");
+    for (heading, rules) in [
+        (
+            "### 完了の報告と、指摘への返信",
+            &[
+                "聞かれていない今後の対応や申し出を足さない",
+                "書き手が約束した場合は、その内容を残す",
+                "書き直しを頼まれた原稿にある申し出も",
+                "どの操作ができないかを最初に書く",
+                "書き手が求めたときだけ加える",
+                "相手がもう知っていることを省き",
+                "相手に聞かれたとき以外は書かない",
+                "話し方が分からなければ「一応」は足さない",
+                "その文が要るかどうかを判断する",
+                "取引先やお客様への返信では、必要なお詫びと原因の説明を残す",
+            ][..],
+        ),
+        (
+            "## 進み具合と作業の結果を伝える",
+            &["推測で補わない", "書き手へ伝える", "原文の言い方を残す"],
+        ),
+        (
+            "### 終えた作業と進行中の作業",
+            &["分けて書く", "習慣は、そのまま残す"],
+        ),
+        (
+            "### 調べて分かったことと、操作した結果",
+            &["書き分ける", "略語や「条件」だけで済ませず"],
+        ),
+        ("### 何をしたか分かる言葉", &["何がどう変わったかまで書く"]),
+        (
+            "### チケットの番号",
+            &[
+                "前に種類を付ける",
+                "空白を入れてリンクを残す",
+                "番号だけで残す",
+                "構文は変えない",
+            ],
+        ),
+        (
+            "### 定例報告の書式",
+            &[
+                "同じ種類の直近のものを読んでから書く",
+                "改行の位置と、どこまでを親投稿に書いているか",
+                "見出し、挨拶、合計行は足さない",
+                "書式を合わせたとは言わず",
+            ],
+        ),
+        (
+            "## レビューを頼む",
+            &[
+                "プルリクエストの本文には、変更の内容、確認の結果",
+                "書き手の指定がなければ書かない",
+                "確認そのものは省かない",
+                "リンク先の変更画面を開けば分かる説明",
+                "書き手が消した話題も書き戻さない",
+                "相手を急かす一文",
+                "判断に必要な情報を残す",
+                "必ず書き手に確認する",
+                "原文にある期限",
+            ],
+        ),
+        (
+            "### 技術用語をそろえる",
+            &[
+                "参照する資料の表記に合わせる",
+                "一括で置き換えない",
+                "読み手が指定した表記や、チームで定着した呼び方を優先する",
+                "用途が違う用語は、それぞれの名前を残す",
+                "漢字に言い換えない",
+            ],
+        ),
+        (
+            "### 画面・設定・担当を具体的に書く",
+            &[
+                "どの画面かが分かる名前で書く",
+                "確認できた状態を書く",
+                "誰がどの操作をするかを動詞で書く",
+                "別の方法があるとは決めつけない",
+                "分けて書く",
+            ],
+        ),
+        (
+            "### KPT の各欄を単独で読めるようにする",
+            &[
+                "何をするのかを同じ文に書く",
+                "強調する語順は避ける",
+                "前置きは減らす",
+                "長さと文体に合わせる",
+            ],
+        ),
+    ] {
+        let (_, rest) = content
+            .split_once(&format!("\n{heading}\n"))
+            .unwrap_or_else(|| panic!("{heading}"));
+        let section = rest.split("\n##").next().unwrap();
+        for rule in rules {
+            assert!(section.contains(rule), "{heading}: {rule}");
+        }
+    }
+}
+
+/// `rewrite` never loses protected text, so a review request keeps the topic that holds it.
+#[test]
+fn review_request_drops_only_topics_without_protected_text() {
+    let review = "資料Aの再レビューをお願いします！";
+    let request = |topic: &str| {
+        json!({
+            "text": format!("{topic}\n\n{review}"),
+            "context": {"channel": "chat", "purpose": "レビューの依頼だけを伝える"}
+        })
+    };
+    let plain = request("デモ動画を撮影しました！");
+    assert_eq!(finish(&plain, review).unwrap()["rewritten_text"], review);
+    for topic in [
+        "デモ動画は https://example.com/demo にあります。",
+        "素材は「前回と同じです」と聞きました。",
+        "デモ動画は `demo.mp4` です。",
+        "- デモ動画を撮影しました！",
+    ] {
+        let request = request(topic);
+        assert!(finish(&request, review).is_err(), "{topic}");
+        let kept = request["text"].as_str().unwrap();
+        assert_eq!(finish(&request, kept).unwrap()["rewritten_text"], kept);
+        let guidance = guidance(&request);
+        assert!(guidance.contains("原文にある期限、見出し、箇条書きは残してください"));
+        assert!(guidance.contains("コード・引用・リンク・preserve の指定を含む文は残してください"));
+    }
+}
+
 #[test]
 fn ticket_types_can_be_added_while_links_quotes_and_closing_syntax_stay() {
     let original = "#12 の #34 は !56 でレビュー待ちです。\n\nコミットには `Closes #34` と書きました。\n\n担当者は「#34 を先に見ます」と話しています。\n\nhttps://example.com/issues/34";
@@ -218,28 +351,36 @@ fn real_reply_ends_when_the_question_is_answered() {
 
     let unable = rewrite(json!({
         "text": "はい、その件です。手順書を確認したところ、登録には管理者の権限が必要でした。今のアカウントでは登録できません。管理者の方をご紹介いただけますか？",
-        "question": "今日、新しい商品を登録できますか？できるかどうかだけ教えてください。"
+        "question": "今日、新しい商品を登録できますか？"
     }));
-    assert!(
-        unable
-            .split_inclusive('。')
-            .next()
-            .unwrap()
-            .contains("でき"),
-        "{unable}"
+    assert_has(
+        unable.split_inclusive('。').next().unwrap(),
+        &["登録できません"],
     );
+    assert_has(&unable, &["管理者の権限"]);
     assert_lacks(&unable, &["はい", "その件", "紹介"]);
 
     let pointed_out = rewrite(json!({
-        "text": "すみません、Aだけの依頼だったのに、Bも変更してしまいました。\nレビューで最新版にそろえるように言われて変更しましたが、先に確認するべきでした。\n\nCでエラーにならないのは、変更後に作られた環境だからだと思います。\n別の担当者の環境でも、昨夜同じエラーが起きていました。\n修正はDに入れました。",
+        "text": "すみません、Aだけの依頼だったのに、Bも変更してしまいました。\nレビューで最新版にそろえるように言われて変更しましたが、先に確認するべきでした。\n\nCでエラーにならないのは、変更後に作られた環境だからです。\n別の担当者の環境でも、昨夜同じエラーが起きていました。\n修正はDに入れました。",
         "question": "Aだけの依頼だったのに、Bも変更されています。Cではエラーにならないのですが、なぜですか？",
-        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+        "context": {
+            "channel": "chat",
+            "recipient": {"relation": "peer"},
+            "situation": "Cでエラーにならない理由は、書き手の推測。"
+        }
     }));
-    assert_has(&pointed_out, &["変更後に作られた環境", "D"]);
+    assert_has(&pointed_out, &["変更後に作られた環境", "思います", "D"]);
     assert_lacks(
         &pointed_out,
         &["すみません", "べきでした", "言われ", "別の担当者", "Aだけ"],
     );
+
+    let fixed = rewrite(json!({
+        "text": "エラーの原因は、証明書の有効期限が切れていたことです。新しい証明書に更新しました。",
+        "question": "昨日から社内サイトでエラーが出ています。なぜですか？",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    }));
+    assert_has(&fixed, &["有効期限", "更新"]);
 
     let customer = rewrite(json!({
         "text": "納品が2日遅れており、申し訳ございません。弊社の在庫確認の漏れが原因でした。商品は明日の午前に届きます。",
@@ -279,6 +420,25 @@ fn real_review_request_asks_only_for_the_review() {
     }));
     assert_eq!(only_request.trim(), "資料Aの再レビューをお願いします！");
 
+    let edited_files = rewrite(json!({
+        "text": "設定の更新を取り込みました。\n手で直したのは、設定ファイルとREADMEの更新履歴だけです。\n両方の行を日付順に残しました。\n\nレビューをお願いします！",
+        "context": {"channel": "chat", "purpose": "レビューの依頼だけを伝える"}
+    }));
+    assert_has(&edited_files, &["レビューをお願いします"]);
+    assert_lacks(&edited_files, &["README", "日付順"]);
+
+    let linked_topic = rewrite(json!({
+        "text": "デモ動画を撮影しました！\nhttps://example.com/demo\n\n資料Aの再レビューをお願いします！",
+        "context": {"channel": "chat", "purpose": "資料Aの再レビューの依頼だけを伝える"}
+    }));
+    assert_has(
+        &linked_topic,
+        &[
+            "https://example.com/demo",
+            "資料Aの再レビューをお願いします",
+        ],
+    );
+
     let failed_check = rewrite(json!({
         "text": "検索条件を追加しました。外部サービスの障害で、連携テストだけ通っていません。レビューをお願いします",
         "context": {
@@ -287,7 +447,11 @@ fn real_review_request_asks_only_for_the_review() {
             "situation": "チームには、自動チェックを通してからレビューを頼む取り決めがある。"
         }
     }));
-    assert_has(&failed_check, &["連携テスト", "レビューをお願いします"]);
+    assert_has(
+        &failed_check,
+        &["連携テスト", "通っていま", "レビューをお願いします"],
+    );
+    assert_lacks(&failed_check, &["通過しました", "通っています"]);
 
     let deadline = rewrite(json!({
         "text": "問い合わせ画面の文言を修正しました。明日の12時までにレビューをお願いします。",
