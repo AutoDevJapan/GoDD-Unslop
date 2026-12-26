@@ -4,7 +4,7 @@ pub fn tools() -> Value {
     let descriptors = [
         (
             "unslop_rewrite",
-            "text の原文を自然な日本語に書き直します。回答の範囲を見直す場合は question に元の質問を指定してください。Codex CLI が ChatGPT サブスクのログインで原文と指定された補助情報を送ります。",
+            "text の原文を自然な日本語に書き直します。回答の範囲を見直す場合は question に相手の質問や依頼を指定してください。Codex CLI が ChatGPT サブスクのログインで原文と指定された補助情報を送ります。",
             json!({"text":{"type":"string"},"question":{"type":"string","minLength":1,"maxLength":crate::rewrite::MAX_QUESTION_CHARS},"profile":{"type":"object"},"preserve":{"type":"array","items":{"type":"string"}},"context":crate::rewrite::context_schema()}),
             vec!["text"],
         ),
