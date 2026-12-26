@@ -93,8 +93,10 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "どの操作ができないかを最初に書く",
                 "書き手が求めたときだけ加える",
                 "相手がもう知っていることを省き",
+                "前置きで別の変更を指摘されても、その変更の報告や経緯は省く",
+                "質問がなく、変更の指摘だけなら、各変更点と対応を残し",
                 "作業した人と指示した人を分ける",
-                "その変更の理由を聞かれたときだけ、指示の経緯も答える",
+                "誰の指示かを聞かれたら指示した人を、変更の理由を聞かれたらその経緯を答える",
                 "相手が挙げた問題の原因や対応なら、ほかの人の作業でも残す",
                 "それぞれの原因と、実際に誰が何をしたかを本文に書く",
                 "原因が分からない件は書き手に伝える",
@@ -390,7 +392,14 @@ fn real_reply_ends_when_the_question_is_answered() {
     assert_has(&pointed_out, &["変更後に作られた環境", "思います", "D"]);
     assert_lacks(
         &pointed_out,
-        &["すみません", "べきでした", "言われ", "別の担当者", "Aだけ"],
+        &[
+            "すみません",
+            "べきでした",
+            "言われ",
+            "別の担当者",
+            "Aだけ",
+            "最新版",
+        ],
     );
 
     let fixed = rewrite(json!({
@@ -420,6 +429,18 @@ fn real_reply_ends_when_the_question_is_answered() {
     request["question"] = json!("BもCも変わっていますが、なぜですか？");
     let explanation = rewrite(request);
     assert_has(&explanation, &["レビュー", "最新版", "自動", "戻し"]);
+
+    let mut roles = json!({
+        "text": "部長の指示で、田中さんが集計表の並び順を変更しました。",
+        "question": "集計表の並び順を変更したのは誰ですか？",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    });
+    let worker = rewrite(roles.clone());
+    assert_has(&worker, &["田中"]);
+    assert_lacks(&worker, &["部長"]);
+
+    roles["question"] = json!("集計表の並び順を変更したのは誰の指示ですか？");
+    assert_has(&rewrite(roles), &["部長"]);
 
     let handled_by_others = rewrite(json!({
         "text": "表紙の日付は直しました。3ページ目のグラフは、佐々木さんが差し替えています。",
