@@ -93,10 +93,11 @@ fn skill_states_when_to_write_or_leave_out_each_kind_of_information() {
                 "どの操作ができないかを最初に書く",
                 "書き手が求めたときだけ加える",
                 "相手がもう知っていることを省き",
-                "相手にその理由を聞かれたら省かずに答え、それ以外は書かない",
+                "作業した人と指示した人を分ける",
+                "その変更の理由を聞かれたときだけ、指示の経緯も答える",
                 "相手が挙げた問題の原因や対応なら、ほかの人の作業でも残す",
-                "それぞれの原因や、誰が行ったことかを本文に書く。ほかの人が行ったことでも省かない",
-                "一部の原因が分からなければ、書き手に伝える",
+                "それぞれの原因と、実際に誰が何をしたかを本文に書く",
+                "原因が分からない件は書き手に伝える",
                 "話し方が分からなければ「一応」は足さない",
                 "その文が要るかどうかを判断する",
                 "取引先やお客様への返信では、必要なお詫びと原因の説明を残す",
@@ -404,7 +405,21 @@ fn real_reply_ends_when_the_question_is_answered() {
         "question": "会議室の予約が、先週も今週も私の予約と重なっています。",
         "context": {"channel": "chat", "recipient": {"relation": "peer"}}
     }));
-    assert_has(&both_weeks, &["先週", "今週", "14時"]);
+    assert_has(&both_weeks, &["先週", "山本", "今週", "14時"]);
+
+    let changes = "Bは、レビューで最新版にそろえるように言われて変更しました。Cは、Bの変更に合わせて設定が自動で更新されていました。どちらも元に戻しました。";
+    let mut request = json!({
+        "text": changes,
+        "question": "BもCも、頼んでいないのに変わっています。",
+        "context": {"channel": "chat", "recipient": {"relation": "peer"}}
+    });
+    let reported = rewrite(request.clone());
+    assert_has(&reported, &["B", "最新版", "C", "自動", "戻し"]);
+    assert_lacks(&reported, &["レビュー", "言われ", "指示"]);
+
+    request["question"] = json!("BもCも変わっていますが、なぜですか？");
+    let explanation = rewrite(request);
+    assert_has(&explanation, &["レビュー", "最新版", "自動", "戻し"]);
 
     let handled_by_others = rewrite(json!({
         "text": "表紙の日付は直しました。3ページ目のグラフは、佐々木さんが差し替えています。",
